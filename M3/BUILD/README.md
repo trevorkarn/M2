@@ -1,5 +1,5 @@
-See the [Macaulay2 wiki](https://github.com/Macaulay2/M2/wiki) for current
-build requirements and instructions, especially the "Building M2 from source"
+See the [Macaulay3 wiki](https://github.com/trevorkarn/M3/wiki) for current
+build requirements and instructions, especially the "Building M3 from source"
 pages for the autotools and CMake workflows.
 
 This directory may be used as a convenient location for the build directory
@@ -33,6 +33,3 @@ installPackage in Macaulay 2 set to true, so that all the
 architecture-independent files are in a subdirectory of this directory called
 `common`, and the architecture-dependent files will be in other subdirectories,
 such as `x86_64-Linux-Ubuntu-8.10`.  (Actually, this is being changed...)
-
-Alternatively, see the [Docker guide](docker/README.md) for instructions on
-using Docker to build Linux container images running Macaulay2.

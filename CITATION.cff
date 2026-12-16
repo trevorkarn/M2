@@ -5,8 +5,9 @@ authors:
     given-names: Daniel R.
   - family-names: Stillman
     given-names: Michael E.
-title: Macaulay2, a software system for research in algebraic geometry
-url: https://macaulay2.com/
+  - family-names: Karn
+    given-names: Trevor K.
+title: Macaulay3, a software system for research in algebraic geometry built on rust
 
 # Local Variables:
 # mode: yaml
