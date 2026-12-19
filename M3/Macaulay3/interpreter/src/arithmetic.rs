@@ -1,18 +1,17 @@
 // This replaces d/arithmetic.d
 
-//! Numeric conventions for the interpreter
-//!
-//! Most of arithmetic.d has no Rust counterpart because
-//! Rust has built-in arithmetic operations +,-,*,/, etc.
-//! between objects of the same type. When we need to do
-//! an operation between objects of differing types later
-//! we will manually convert.
-//!
-//! Arithmetic using HashCodes should do wraparound, but Rust
-//! panics on overflow, so hash arithmetic should be done using
-//! `wrapping_add`/`wrapping_mul` manually.
+//! Numeric conventions for the interpreter.
 
-/// A code for the hash of an M2 object
+// Most of arithmetic.d has no Rust counterpart because
+// Rust has built-in arithmetic operations +,-,*,/, etc.
+// between objects of the same type. When we need to do
+// an operation between objects of differing types later
+// we will manually convert.
+
+/// A code for the hash of an M2 object.
+///
+/// Hash arithmetic must wrap around on overflow, but Rust panics on overflow
+/// in debug builds, so combine hash codes with `wrapping_add`/`wrapping_mul`.
 pub type HashCode = u64;
 
 // These tests mostly verify known behavior.
