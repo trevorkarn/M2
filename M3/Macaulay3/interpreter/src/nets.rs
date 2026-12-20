@@ -63,6 +63,26 @@ impl Net {
     pub fn to_bytes(&self) -> Vec<u8> {
         self.body.join(&b'\n')
     }
+
+    /// Shift the net up by i lines relative to the baseline.
+    /// Negative values of i shift it down.
+    pub fn raise(self, i: i32) -> Net {
+        Net {
+            height: self.height + i,
+            ..self
+        }
+    }
+
+    /// Shift the net down by i lines relative to the baseline.
+    /// Negative values of i shift it up.
+    pub fn lower(self, i: i32) -> Net {
+        self.raise(-i)
+    }
+
+    /// Number of rows at or below the baseline
+    pub fn depth(&self) -> i32 {
+        i32::try_from(self.body.len()).expect("net has too many rows") - self.height
+    }
 }
 
 fn untabify(s: &[u8]) -> Vec<u8> {
@@ -200,5 +220,68 @@ mod tests {
         for s in inputs {
             assert_eq!(Net::from_bytes(s).to_bytes(), s, "for {s:?}");
         }
+    }
+
+    // AI generated test
+    #[test]
+    fn depth_of_unraised_nets() {
+        // values from M2: (height, depth) of net "a" and net "a\nb\nc"
+        let n = Net::from_bytes(b"a");
+        assert_eq!((n.height(), n.depth()), (1, 0));
+        let n = Net::from_bytes(b"a\nb\nc");
+        assert_eq!((n.height(), n.depth()), (1, 2));
+    }
+
+    // AI generated test
+    #[test]
+    fn raise_shifts_height_and_depth() {
+        // values from M2: "a"^-3, "a"^2, and ("a"||"b"||"c")^1
+        let n = Net::from_bytes(b"a").raise(-3);
+        assert_eq!((n.height(), n.depth()), (-2, 3));
+        let n = Net::from_bytes(b"a").raise(2);
+        assert_eq!((n.height(), n.depth()), (3, -2));
+        let n = Net::from_bytes(b"a\nb\nc").raise(1);
+        assert_eq!((n.height(), n.depth()), (2, 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn raise_keeps_width_and_body() {
+        let original = Net::from_bytes(b"M\n22");
+        let raised = original.clone().raise(5);
+        assert_eq!(raised.width(), original.width());
+        assert_eq!(raised.body(), original.body());
+    }
+
+    // AI generated test
+    #[test]
+    fn lower_shifts_height_and_depth() {
+        // same values as "a"^-3 and "a"^2 in M2
+        let n = Net::from_bytes(b"a").lower(3);
+        assert_eq!((n.height(), n.depth()), (-2, 3));
+        let n = Net::from_bytes(b"a").lower(-2);
+        assert_eq!((n.height(), n.depth()), (3, -2));
+    }
+
+    // AI generated test
+    #[test]
+    fn lower_is_raise_by_the_negative() {
+        let n = Net::from_bytes(b"M\n2");
+        for i in [-5, -1, 0, 1, 5] {
+            assert_eq!(n.clone().lower(i), n.clone().raise(-i), "for i = {i}");
+        }
+    }
+
+    // AI generated test
+    #[test]
+    fn lower_undoes_raise() {
+        let n = Net::from_bytes(b"M\n2");
+        assert_eq!(n.clone().raise(4).lower(4), n);
+    }
+
+    // AI generated test
+    #[test]
+    fn raise_by_zero_is_unchanged() {
+        assert_eq!(Net::from_bytes(b"M2").raise(0), Net::from_bytes(b"M2"));
     }
 }
