@@ -83,6 +83,20 @@ impl Net {
     pub fn depth(&self) -> i32 {
         i32::try_from(self.body.len()).expect("net has too many rows") - self.height
     }
+
+    /// Stacks the nets top to bottom. The result keeps the first net's baseline
+    /// (the other nets' heights are ignored) and is as wide as the widest net.
+    /// An empty list gives an empty net.
+    pub fn vertical_join(nets: &[Net]) -> Net {
+        match nets {
+            [] => Net::default(),
+            [first, ..] => Net {
+                height: first.height,
+                width: nets.iter().map(|n| n.width).max().unwrap_or(0),
+                body: nets.iter().flat_map(|n| n.body.iter().cloned()).collect(),
+            },
+        }
+    }
 }
 
 fn untabify(s: &[u8]) -> Vec<u8> {
@@ -283,5 +297,59 @@ mod tests {
     #[test]
     fn raise_by_zero_is_unchanged() {
         assert_eq!(Net::from_bytes(b"M2").raise(0), Net::from_bytes(b"M2"));
+    }
+
+    // AI generated test helper
+    // (height, depth, width, number of rows), the same values M2 reports
+    fn shape(n: &Net) -> (i32, i32, usize, usize) {
+        (n.height(), n.depth(), n.width(), n.body().len())
+    }
+
+    // AI generated test
+    #[test]
+    fn vertical_join_stacks_rows_in_order() {
+        let n = Net::vertical_join(&[Net::from_bytes(b"M"), Net::from_bytes(b"2")]);
+        assert_eq!(n.body(), &[b"M".to_vec(), b"2".to_vec()]);
+    }
+
+    // AI generated test
+    #[test]
+    fn vertical_join_width_is_widest() {
+        // M2: "a" || "bc"
+        let n = Net::vertical_join(&[Net::from_bytes(b"a"), Net::from_bytes(b"bc")]);
+        assert_eq!(shape(&n), (1, 1, 2, 2));
+    }
+
+    // AI generated test
+    #[test]
+    fn vertical_join_keeps_first_height() {
+        // M2: ("a"^2) || "b"
+        let n = Net::vertical_join(&[Net::from_bytes(b"a").raise(2), Net::from_bytes(b"b")]);
+        assert_eq!(shape(&n), (3, -1, 1, 2));
+    }
+
+    // AI generated test
+    #[test]
+    fn vertical_join_ignores_later_heights() {
+        // M2: "a" || ("b"^5)
+        let n = Net::vertical_join(&[Net::from_bytes(b"a"), Net::from_bytes(b"b").raise(5)]);
+        assert_eq!(shape(&n), (1, 1, 1, 2));
+    }
+
+    // AI generated test
+    #[test]
+    fn vertical_join_counts_empty_rows() {
+        // M2: "ab" || ""
+        let n = Net::vertical_join(&[Net::from_bytes(b"ab"), Net::from_bytes(b"")]);
+        assert_eq!(shape(&n), (1, 1, 2, 2));
+    }
+
+    // AI generated test
+    #[test]
+    fn vertical_join_of_nothing_is_empty() {
+        // M2: stack()
+        let n = Net::vertical_join(&[]);
+        assert_eq!(shape(&n), (0, 0, 0, 0));
+        assert_eq!(n, Net::default());
     }
 }
