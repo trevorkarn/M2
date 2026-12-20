@@ -1,0 +1,144 @@
+// this replaces d/nets.d
+
+//! Nets: two-dimensional blocks of text with a baseline, used to print
+//! expressions such as fractions, matrices, and subscripts.
+
+use crate::strings::{utf8_characters, utf8_width};
+
+/// A rectangular block of text rows, aligned to other nets by its baseline.
+///
+/// Rows are byte strings (not necessarily valid UTF-8). A row may be shorter
+/// than the net's width; it is treated as padded with spaces on the right.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Net {
+    height: i32,
+    width: usize,
+    body: Vec<Vec<u8>>,
+}
+
+impl Net {
+    /// Number of rows above the baseline; the row at index `height - 1` sits
+    /// on the baseline. Can be zero or negative when the net has been lowered,
+    /// in which case the baseline lies above the first row.
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    /// Width of the net in characters (not bytes).
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// The rows of the net, from top to bottom.
+    pub fn body(&self) -> &[Vec<u8>] {
+        &self.body
+    }
+
+    /// Turn a byte string into a net
+    pub fn from_bytes(s: &[u8]) -> Self {
+        let body: Vec<Vec<u8>> = s
+            .split(|&b| b == b'\n')
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+            .map(untabify)
+            .collect();
+
+        let width = body.iter().map(|row| utf8_width(row)).max().unwrap_or(0);
+
+        Net {
+            height: 1,
+            width,
+            body,
+        }
+    }
+}
+
+fn untabify(s: &[u8]) -> Vec<u8> {
+    // a net is a grid where every character takes one
+    // column. This function manually replaces tabs with spaces
+    let mut out = Vec::<u8>::new();
+    let mut col = 0;
+
+    for c in utf8_characters(s) {
+        let step: usize = match c {
+            b"\t" => {
+                let d = 8 - col % 8;
+                out.resize(out.len() + d, b' ');
+                d
+            }
+            _ => {
+                out.extend_from_slice(c);
+                1
+            }
+        };
+        col += step;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untabify_check() {
+        assert_eq!(utf8_width(&untabify(b"M\t2")), 9);
+        // the old D version of the next test would give 8.
+        assert_eq!(utf8_width(&untabify("é\t2".as_bytes())), 9);
+        assert_eq!(untabify(b"\t").len(), 8);
+        assert_eq!(untabify(b"Macaulay\t2").len(), 17);
+        assert_eq!(untabify(b"").len(), 0);
+    }
+
+    #[test]
+    fn from_bytes_check() {
+        let my_net = Net::from_bytes(b"M2");
+        assert_eq!(my_net.height(), 1);
+        assert_eq!(my_net.width(), 2);
+        assert_eq!(my_net.body(), &[b"M2".to_vec()]);
+    }
+
+    // AI generated test
+    #[test]
+    fn from_bytes_splits_rows() {
+        let n = Net::from_bytes(b"M\n2");
+        assert_eq!(n.height(), 1);
+        assert_eq!(n.width(), 1);
+        assert_eq!(n.body(), &[b"M".to_vec(), b"2".to_vec()]);
+    }
+
+    // AI generated test
+    #[test]
+    fn from_bytes_empty_is_one_empty_row() {
+        let n = Net::from_bytes(b"");
+        assert_eq!(n.height(), 1);
+        assert_eq!(n.width(), 0);
+        assert_eq!(n.body(), &[b"".to_vec()]);
+    }
+
+    // AI generated test
+    #[test]
+    fn from_bytes_trailing_newline_adds_empty_row() {
+        let n = Net::from_bytes(b"M2\n");
+        assert_eq!(n.height(), 1);
+        assert_eq!(n.width(), 2);
+        assert_eq!(n.body(), &[b"M2".to_vec(), b"".to_vec()]);
+    }
+
+    // AI generated test
+    #[test]
+    fn from_bytes_strips_windows_line_endings() {
+        let n = Net::from_bytes(b"M\r\n2");
+        assert_eq!(n.height(), 1);
+        assert_eq!(n.width(), 1);
+        assert_eq!(n.body(), &[b"M".to_vec(), b"2".to_vec()]);
+    }
+
+    // AI generated test
+    #[test]
+    fn from_bytes_expands_tabs() {
+        let n = Net::from_bytes(b"M\t2");
+        assert_eq!(n.height(), 1);
+        assert_eq!(n.width(), 9);
+        assert_eq!(n.body(), &[b"M       2".to_vec()]);
+    }
+}
