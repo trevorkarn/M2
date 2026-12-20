@@ -35,12 +35,20 @@ impl Net {
     }
 
     /// Turn a byte string into a net
+    ///
+    /// Lines end at `\n` or `\r\n`. A `\r` that is not followed by `\n` is kept.
     pub fn from_bytes(s: &[u8]) -> Self {
-        let body: Vec<Vec<u8>> = s
-            .split(|&b| b == b'\n')
-            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-            .map(untabify)
-            .collect();
+        let mut lines: Vec<&[u8]> = s.split(|&b| b == b'\n').collect();
+
+        // Only rows followed by \n can end in \r\n, so strip \r from every row
+        // but the last. `split` always yields at least one piece, so `len() - 1`
+        // cannot underflow.
+        let last = lines.len() - 1;
+        for line in &mut lines[..last] {
+            *line = line.strip_suffix(b"\r").unwrap_or(line);
+        }
+
+        let body: Vec<Vec<u8>> = lines.into_iter().map(untabify).collect();
 
         let width = body.iter().map(|row| utf8_width(row)).max().unwrap_or(0);
 
@@ -140,5 +148,22 @@ mod tests {
         assert_eq!(n.height(), 1);
         assert_eq!(n.width(), 9);
         assert_eq!(n.body(), &[b"M       2".to_vec()]);
+    }
+
+    // AI generated test
+    #[test]
+    fn from_bytes_keeps_lone_trailing_cr() {
+        // matches M2: only \r\n is a line ending, so a final \r is data
+        let n = Net::from_bytes(b"M\r");
+        assert_eq!(n.width(), 2);
+        assert_eq!(n.body(), &[b"M\r".to_vec()]);
+    }
+
+    // AI generated test
+    #[test]
+    fn from_bytes_strips_cr_before_final_newline() {
+        let n = Net::from_bytes(b"M\r\n");
+        assert_eq!(n.width(), 1);
+        assert_eq!(n.body(), &[b"M".to_vec(), b"".to_vec()]);
     }
 }
