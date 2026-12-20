@@ -58,6 +58,11 @@ impl Net {
             body,
         }
     }
+
+    /// The rows joined with `\n`, without a trailing newline.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.body.join(&b'\n')
+    }
 }
 
 fn untabify(s: &[u8]) -> Vec<u8> {
@@ -165,5 +170,35 @@ mod tests {
         let n = Net::from_bytes(b"M\r\n");
         assert_eq!(n.width(), 1);
         assert_eq!(n.body(), &[b"M".to_vec(), b"".to_vec()]);
+    }
+
+    // AI generated test
+    #[test]
+    fn to_bytes_joins_rows_without_trailing_newline() {
+        assert_eq!(Net::from_bytes(b"M\n2").to_bytes(), b"M\n2");
+        // the net with no rows
+        assert_eq!(Net::default().to_bytes(), b"");
+        // one empty row
+        assert_eq!(Net::from_bytes(b"").to_bytes(), b"");
+        // the trailing empty row brings the final newline back
+        assert_eq!(Net::from_bytes(b"M2\n").to_bytes(), b"M2\n");
+    }
+
+    // AI generated test
+    #[test]
+    fn to_bytes_round_trips() {
+        // holds for any input without tabs or \r\n
+        let inputs: [&[u8]; 7] = [
+            b"",
+            b"M2",
+            b"M\n2",
+            b"M2\n",
+            b"\n\n",
+            b"M\r",
+            "é\nx".as_bytes(),
+        ];
+        for s in inputs {
+            assert_eq!(Net::from_bytes(s).to_bytes(), s, "for {s:?}");
+        }
     }
 }
