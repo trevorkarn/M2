@@ -97,6 +97,49 @@ impl Net {
             },
         }
     }
+
+    /// Stacks the nets left to right. The result ensures that all baselines
+    /// get lined up. An empty list gives an empty net.
+    pub fn horizontal_join(nets: &[Net]) -> Net {
+        match nets {
+            [] => Net::default(),
+            [_, ..] => {
+                let mut newbody = Vec::new();
+
+                let height = nets.iter().map(|n| n.height()).max().unwrap_or(0);
+                let depth = nets.iter().map(|n| n.depth()).max().unwrap_or(0);
+                let numrows = height + depth;
+
+                for r in 0..numrows {
+                    let mut newrow = Vec::new();
+                    let mut end = 0;
+                    for n in nets {
+                        let k = r - height + n.height;
+                        match usize::try_from(k).ok().and_then(|k| n.body.get(k)) {
+                            Some(line) => {
+                                newrow.extend_from_slice(line);
+                                if !line.is_empty() {
+                                    end = newrow.len();
+                                }
+                                newrow.resize(newrow.len() + n.width - utf8_width(line), b' ');
+                            }
+                            None => {
+                                newrow.resize(newrow.len() + n.width, b' ');
+                            }
+                        }
+                    }
+                    newrow.truncate(end);
+                    newbody.push(newrow);
+                }
+
+                Net {
+                    height,
+                    width: nets.iter().map(|n| n.width).sum(),
+                    body: newbody,
+                }
+            }
+        }
+    }
 }
 
 fn untabify(s: &[u8]) -> Vec<u8> {
@@ -351,5 +394,83 @@ mod tests {
         let n = Net::vertical_join(&[]);
         assert_eq!(shape(&n), (0, 0, 0, 0));
         assert_eq!(n, Net::default());
+    }
+
+    // AI generated test helper
+    // the net "b" || "c" || "d" raised by 1, so that "c" is on the baseline
+    fn bcd_raised() -> Net {
+        Net::vertical_join(&[
+            Net::from_bytes(b"b"),
+            Net::from_bytes(b"c"),
+            Net::from_bytes(b"d"),
+        ])
+        .raise(1)
+    }
+
+    // AI generated test helper
+    fn rows(rs: &[&[u8]]) -> Vec<Vec<u8>> {
+        rs.iter().map(|r| r.to_vec()).collect()
+    }
+
+    // AI generated test
+    #[test]
+    fn horizontal_join_aligns_baselines() {
+        // M2: "a" | ("b"||"c"||"d")^1
+        let n = Net::horizontal_join(&[Net::from_bytes(b"a"), bcd_raised()]);
+        assert_eq!(shape(&n), (2, 1, 2, 3));
+        assert_eq!(n.body(), rows(&[b" b", b"ac", b" d"]));
+    }
+
+    // AI generated test
+    #[test]
+    fn horizontal_join_drops_trailing_padding() {
+        // M2: ("b"||"c"||"d")^1 | "a"; rows above and below "a" have no padding
+        let n = Net::horizontal_join(&[bcd_raised(), Net::from_bytes(b"a")]);
+        assert_eq!(shape(&n), (2, 1, 2, 3));
+        assert_eq!(n.body(), rows(&[b"b", b"ca", b"d"]));
+    }
+
+    // AI generated test
+    #[test]
+    fn horizontal_join_first_line_of_text_is_baseline() {
+        // M2: "x" | ("a"||"b")
+        let n = Net::horizontal_join(&[Net::from_bytes(b"x"), Net::from_bytes(b"a\nb")]);
+        assert_eq!(shape(&n), (1, 1, 2, 2));
+        assert_eq!(n.body(), rows(&[b"xa", b" b"]));
+    }
+
+    // AI generated test
+    #[test]
+    fn horizontal_join_keeps_padding_before_content() {
+        // M2: ("ab"||"c") | "d"^-1; "c" is padded to width 2 because "d" follows it,
+        // but "ab" gets no padding because nothing follows it
+        let n = Net::horizontal_join(&[Net::from_bytes(b"ab\nc"), Net::from_bytes(b"d").lower(1)]);
+        assert_eq!(shape(&n), (1, 1, 3, 2));
+        assert_eq!(n.body(), rows(&[b"ab", b"c d"]));
+    }
+
+    // AI generated test
+    #[test]
+    fn horizontal_join_of_one_net_is_unchanged() {
+        let n = Net::from_bytes(b"M\n2");
+        assert_eq!(Net::horizontal_join(std::slice::from_ref(&n)), n);
+    }
+
+    // AI generated test
+    #[test]
+    fn horizontal_join_of_nothing_is_empty() {
+        assert_eq!(Net::horizontal_join(&[]), Net::default());
+    }
+
+    // AI generated test
+    #[test]
+    fn horizontal_join_empty_row_is_not_content() {
+        // M2: ("a"||"bc") | (""||"y"); the empty row "" must not keep the
+        // padding after "a" alive, so the top row is "a", not "a "
+        let left = Net::from_bytes(b"a\nbc");
+        let right = Net::from_bytes(b"\ny");
+        let n = Net::horizontal_join(&[left, right]);
+        assert_eq!(shape(&n), (1, 1, 3, 2));
+        assert_eq!(n.body(), rows(&[b"a", b"bcy"]));
     }
 }
