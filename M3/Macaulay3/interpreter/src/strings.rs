@@ -14,6 +14,7 @@ use std::cmp::Ordering;
 ///
 /// Assumes `c` is a start byte: continuation bytes (`10xxxxxx`) and invalid
 /// bytes are not detected and return 4.
+#[must_use]
 pub fn utf8_char_length(c: u8) -> usize {
     // Same fallback as utf8charlength in d/strings.d.
     match c {
@@ -24,22 +25,23 @@ pub fn utf8_char_length(c: u8) -> usize {
     }
 }
 
-/// Split up a string into UTF8 characters
+/// Splits `s` into UTF-8 characters, as slices borrowed from `s`.
+///
+/// Every byte that is not a continuation byte (`10xxxxxx`) starts a new
+/// character. Invalid input never hides valid characters: a stray continuation
+/// byte joins the preceding character (or stands alone at the very start), and
+/// a truncated character stands alone.
 pub fn utf8_characters(s: &[u8]) -> impl Iterator<Item = &[u8]> {
-    // This is a slight modification from the behavior of
-    // the d function utf8characters.
-    // This modification is more robust to invalid input
-    // since it checks every byte.
-
-    // A stray continuation byte joins the preceding characters
-    // so that nothing ever gets swallowed.
+    // This differs from utf8characters in d/strings.d, which trusted each start
+    // byte's announced length and could swallow the valid characters after an
+    // invalid byte.
     s.chunk_by(|_, &next| next & 0xC0 == 0x80)
 }
 
-/// This gets the number of actual UTF8 characters from
-/// the string, which may contain more bytes than characters
-/// It works by counting the number of chunks, which are split up
-/// according to UTF8 bytes
+/// Number of characters in `s`, as split by [`utf8_characters`].
+///
+/// This counts characters, not bytes: `"é"` has width 1 but length 2.
+#[must_use]
 pub fn utf8_width(s: &[u8]) -> usize {
     // TODO: this counts characters, not terminal columns. Some characters are
     // 2 columns wide (CJK, many emoji) and some are 0 wide (combining accents),
@@ -53,16 +55,18 @@ pub fn utf8_width(s: &[u8]) -> usize {
 /// width is the number of characters, not the number of bytes. It also
 /// stops early if s is too short. If start + width is past the end of s
 /// then the result goes until the end of s.
+#[must_use]
 pub fn utf8_substr(s: &[u8], start: usize, width: usize) -> &[u8] {
     let mut chars = utf8_characters(s);
     // get the index in s of the start
-    let begin: usize = chars.by_ref().take(start).map(|c| c.len()).sum();
+    let begin: usize = chars.by_ref().take(start).map(<[u8]>::len).sum();
     // get the index in s of the end
-    let end: usize = begin + chars.take(width).map(|c| c.len()).sum::<usize>();
+    let end: usize = begin + chars.take(width).map(<[u8]>::len).sum::<usize>();
     &s[begin..end]
 }
 
 /// M2's string hash: `h = 31·h + byte` with wrapping arithmetic, masked to 31 bits.
+#[must_use]
 pub fn hash(s: &[u8]) -> HashCode {
     // Bytes are treated as unsigned (0–255). D's version used C `char`, so its
     // result for non-ASCII bytes depended on the platform; this one doesn't.
@@ -73,10 +77,10 @@ pub fn hash(s: &[u8]) -> HashCode {
     h & 0x7fff_ffff
 }
 
-/// This function is responsible for sorting M2 strings.
-/// It follows normal dictionary alphabetical order, except
-/// when looking at digits. It will sort (e.g.) "x9" < "x10",
-/// even though dictionary ordering would do the opposite.
+/// Compares two strings in M2's natural sort order.
+///
+/// This is dictionary order, except that numbers compare by value:
+/// "x9" < "x10", even though plain byte order would give the opposite.
 ///
 /// Comparison of strings is implemented so that symbols come
 /// before alphanumeric characters, upper and lower case
@@ -87,6 +91,7 @@ pub fn hash(s: &[u8]) -> HashCode {
 /// uppercase first, decided by the first position where the case differs
 /// ("Ab" < "aB"). And a run of digits is compared by its length before its
 /// value, so leading zeros make a number "longer": "x9" < "x02" < "x10".
+#[must_use]
 pub fn strnumcmp(s: &[u8], t: &[u8]) -> Ordering {
     // This intentionally uses the ASCII classes (is_ascii_alphanumeric,
     // is_ascii_digit), not ctype::is_alnum. ctype describes which bytes may
@@ -98,15 +103,11 @@ pub fn strnumcmp(s: &[u8], t: &[u8]) -> Ordering {
     for (i, (&a, &b)) in s.iter().zip(t).enumerate() {
         // if both are digits, compare by length
         if a.is_ascii_digit() && b.is_ascii_digit() {
-            let s_digit = s[i..].iter().take_while(|b| b.is_ascii_digit());
-            let s_digit_len = s_digit.count();
+            let run_len = |x: &[u8]| x[i..].iter().take_while(|c| c.is_ascii_digit()).count();
 
-            let t_digit = t[i..].iter().take_while(|b| b.is_ascii_digit());
-            let t_digit_len = t_digit.count();
+            let o = run_len(s).cmp(&run_len(t));
 
-            let o = s_digit_len.cmp(&t_digit_len);
-
-            if o != Ordering::Equal {
+            if o.is_ne() {
                 return o;
             }
         }
@@ -119,19 +120,17 @@ pub fn strnumcmp(s: &[u8], t: &[u8]) -> Ordering {
                     return a.cmp(&b);
                 }
             }
-            (true, true) =>
-            // this is the lexicographic check
-            {
+            (true, true) => {
+                // this is the lexicographic check
                 let o = a.to_ascii_uppercase().cmp(&b.to_ascii_uppercase());
-                if o != Ordering::Equal {
+                if o.is_ne() {
                     return o;
-                } else if tie == Ordering::Equal {
+                }
+                if tie.is_eq() && a != b {
                     // in this case, the letters are the same,
                     // but perhaps different cases. Remember only
-                    // The first case difference
-                    if a != b {
-                        tie = a.cmp(&b)
-                    }
+                    // the first case difference
+                    tie = a.cmp(&b);
                 }
             }
         }

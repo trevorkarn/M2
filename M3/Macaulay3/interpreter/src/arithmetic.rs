@@ -42,7 +42,7 @@ mod tests {
     #[allow(clippy::manual_rotate)] // We are writing this to compare to D
     fn rotation_vs_bitwise_or() {
         let x: HashCode = u64::MAX - 42;
-        assert_eq!((x >> 54) | (x << 10), x.rotate_left(10))
+        assert_eq!((x >> 54) | (x << 10), x.rotate_left(10));
     }
 
     #[test]
@@ -57,17 +57,18 @@ mod tests {
 
     #[test]
     fn remainder_as_euclid() {
-        assert_eq!((-7i32).rem_euclid(2), 1)
+        assert_eq!((-7i32).rem_euclid(2), 1);
     }
 
     #[test]
+    #[allow(clippy::cast_possible_truncation)]
     fn truncating_as() {
-        assert_eq!(300i32 as u8, 44)
+        assert_eq!(300i32 as u8, 44);
     }
 
     #[test]
     fn try_from_error() {
-        assert!(u8::try_from(300i32).is_err())
+        assert!(u8::try_from(300i32).is_err());
     }
 
     #[test]
@@ -79,6 +80,6 @@ mod tests {
     #[test]
     fn bitwise_shriek() {
         assert_eq!(!0u8, 255);
-        assert_ne!(300i32 & !255, 0);
+        assert_ne!(0b1_0010_1100_i32 & !255, 0);
     }
 }

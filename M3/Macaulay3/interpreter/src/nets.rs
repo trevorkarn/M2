@@ -20,24 +20,29 @@ impl Net {
     /// Number of rows above the baseline; the row at index `height - 1` sits
     /// on the baseline. Can be zero or negative when the net has been lowered,
     /// in which case the baseline lies above the first row.
+    #[must_use]
     pub fn height(&self) -> i32 {
         self.height
     }
 
     /// Width of the net in characters (not bytes).
+    #[must_use]
     pub fn width(&self) -> usize {
         self.width
     }
 
     /// The rows of the net, from top to bottom.
+    #[must_use]
     pub fn body(&self) -> &[Vec<u8>] {
         &self.body
     }
 
-    /// Turn a byte string into a net
+    /// Turns a byte string into a net, one row per line, with the baseline on
+    /// the first row. Tabs are expanded to the next multiple of 8 columns.
     ///
     /// Lines end at `\n` or `\r\n`. A `\r` that is not followed by `\n` is kept.
-    pub fn from_bytes(s: &[u8]) -> Self {
+    #[must_use]
+    pub fn from_bytes(s: &[u8]) -> Net {
         let mut lines: Vec<&[u8]> = s.split(|&b| b == b'\n').collect();
 
         // Only rows followed by \n can end in \r\n, so strip \r from every row
@@ -60,12 +65,14 @@ impl Net {
     }
 
     /// The rows joined with `\n`, without a trailing newline.
+    #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         self.body.join(&b'\n')
     }
 
-    /// Shift the net up by i lines relative to the baseline.
-    /// Negative values of i shift it down.
+    /// Shifts the net up by `i` rows relative to the baseline.
+    /// Negative values of `i` shift it down.
+    #[must_use]
     pub fn raise(self, i: i32) -> Net {
         Net {
             height: self.height + i,
@@ -73,13 +80,19 @@ impl Net {
         }
     }
 
-    /// Shift the net down by i lines relative to the baseline.
-    /// Negative values of i shift it up.
+    /// Shifts the net down by `i` rows relative to the baseline.
+    /// Negative values of `i` shift it up.
+    #[must_use]
     pub fn lower(self, i: i32) -> Net {
         self.raise(-i)
     }
 
-    /// Number of rows at or below the baseline
+    /// Number of rows at or below the baseline.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the net has more than `i32::MAX` rows.
+    #[must_use]
     pub fn depth(&self) -> i32 {
         i32::try_from(self.body.len()).expect("net has too many rows") - self.height
     }
@@ -87,57 +100,60 @@ impl Net {
     /// Stacks the nets top to bottom. The result keeps the first net's baseline
     /// (the other nets' heights are ignored) and is as wide as the widest net.
     /// An empty list gives an empty net.
+    #[must_use]
     pub fn vertical_join(nets: &[Net]) -> Net {
-        match nets {
-            [] => Net::default(),
-            [first, ..] => Net {
-                height: first.height,
-                width: nets.iter().map(|n| n.width).max().unwrap_or(0),
-                body: nets.iter().flat_map(|n| n.body.iter().cloned()).collect(),
-            },
+        let Some(first) = nets.first() else {
+            return Net::default();
+        };
+        Net {
+            height: first.height,
+            width: nets.iter().map(|n| n.width).max().unwrap_or(0),
+            body: nets.iter().flat_map(|n| n.body.iter().cloned()).collect(),
         }
     }
 
-    /// Stacks the nets left to right. The result ensures that all baselines
-    /// get lined up. An empty list gives an empty net.
+    /// Places the nets side by side, left to right, with their baselines lined
+    /// up. The result is as wide as the sum of the widths, and reaches as high
+    /// and as low as the tallest and deepest net. An empty list gives an empty net.
+    #[must_use]
     pub fn horizontal_join(nets: &[Net]) -> Net {
-        match nets {
-            [] => Net::default(),
-            [_, ..] => {
-                let mut newbody = Vec::new();
+        if nets.is_empty() {
+            return Net::default();
+        }
 
-                let height = nets.iter().map(|n| n.height()).max().unwrap_or(0);
-                let depth = nets.iter().map(|n| n.depth()).max().unwrap_or(0);
-                let numrows = height + depth;
+        let mut body = Vec::new();
 
-                for r in 0..numrows {
-                    let mut newrow = Vec::new();
-                    let mut end = 0;
-                    for n in nets {
-                        let k = r - height + n.height;
-                        match usize::try_from(k).ok().and_then(|k| n.body.get(k)) {
-                            Some(line) => {
-                                newrow.extend_from_slice(line);
-                                if !line.is_empty() {
-                                    end = newrow.len();
-                                }
-                                newrow.resize(newrow.len() + n.width - utf8_width(line), b' ');
-                            }
-                            None => {
-                                newrow.resize(newrow.len() + n.width, b' ');
-                            }
+        let height = nets.iter().map(|n| n.height).max().unwrap_or(0);
+        let depth = nets.iter().map(Net::depth).max().unwrap_or(0);
+        let rows = height + depth;
+
+        for r in 0..rows {
+            let mut row = Vec::new();
+            let mut end = 0;
+            for n in nets {
+                let k = r - height + n.height;
+                match usize::try_from(k).ok().and_then(|k| n.body.get(k)) {
+                    Some(line) => {
+                        row.extend_from_slice(line);
+                        if !line.is_empty() {
+                            end = row.len();
                         }
+                        let pad = n.width - utf8_width(line);
+                        row.resize(row.len() + pad, b' ');
                     }
-                    newrow.truncate(end);
-                    newbody.push(newrow);
-                }
-
-                Net {
-                    height,
-                    width: nets.iter().map(|n| n.width).sum(),
-                    body: newbody,
+                    None => {
+                        row.resize(row.len() + n.width, b' ');
+                    }
                 }
             }
+            row.truncate(end);
+            body.push(row);
+        }
+
+        Net {
+            height,
+            width: nets.iter().map(|n| n.width).sum(),
+            body,
         }
     }
 }
@@ -145,20 +161,17 @@ impl Net {
 fn untabify(s: &[u8]) -> Vec<u8> {
     // a net is a grid where every character takes one
     // column. This function manually replaces tabs with spaces
-    let mut out = Vec::<u8>::new();
+    let mut out = Vec::new();
     let mut col = 0;
 
     for c in utf8_characters(s) {
-        let step: usize = match c {
-            b"\t" => {
-                let d = 8 - col % 8;
-                out.resize(out.len() + d, b' ');
-                d
-            }
-            _ => {
-                out.extend_from_slice(c);
-                1
-            }
+        let step = if c == b"\t" {
+            let d = 8 - col % 8;
+            out.resize(out.len() + d, b' ');
+            d
+        } else {
+            out.extend_from_slice(c);
+            1
         };
         col += step;
     }

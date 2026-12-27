@@ -1,6 +1,7 @@
 // this replaces d/ctype.d
 
-//! This file provides different type-checking functions.
+//! Character classes for M2 source text: which bytes are letters, whitespace,
+//! or math operators, and which strings are valid symbol names.
 
 use crate::strings::utf8_char_length;
 
@@ -13,29 +14,38 @@ use crate::strings::utf8_char_length;
 
 /// Like `u8::is_ascii_alphabetic`, but also accepts bytes 128–255,
 /// so that UTF-8 encoded characters can appear in identifiers.
+#[must_use]
 pub fn is_alpha(c: u8) -> bool {
-    c.is_ascii_alphabetic() || c >= 128
+    c.is_ascii_alphabetic() || !c.is_ascii()
 }
 
 /// Like `u8::is_ascii_alphanumeric`, but also accepts `$`, `'`, and bytes 128–255
 /// (so identifiers like `x'`, `x$`, and `αβ` are valid in M2).
+#[must_use]
 pub fn is_alnum(c: u8) -> bool {
     is_alpha(c) || c.is_ascii_digit() || matches!(c, b'$' | b'\'')
 }
 
-/// M2 keeps newlines separate and doesn't consider them whitespace
-/// while Rust's .is_ascii_whitespace considers '\n' whitespace
+/// Whether `c` is a space, tab, or carriage return.
+///
+/// Unlike `u8::is_ascii_whitespace`, this excludes `\n`, which M2 treats as
+/// significant, and form feed (`\x0c`).
+#[must_use]
 pub fn is_white(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\r')
 }
 
-/// Rust accepts \x0c as whitespace, but M2 shouldn't
+/// Whether `c` is a space, tab, carriage return, or newline.
+///
+/// Unlike `u8::is_ascii_whitespace`, this excludes form feed (`\x0c`).
+#[must_use]
 pub fn is_space(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\r' | b'\n')
 }
 
 /// Whether the two bytes `c1 c2` begin a UTF-8 character that M2 treats as a
 /// math operator (e.g. `×` is `0xC3 0x97`, `→` begins `0xE2 0x86`).
+#[must_use]
 pub fn is_math_operator(c1: u8, c2: u8) -> bool {
     let c = u16::from_be_bytes([c1, c2]);
     matches!(c,
@@ -53,6 +63,7 @@ pub fn is_math_operator(c1: u8, c2: u8) -> bool {
 /// Whether `s` is a valid M2 symbol name: either an identifier (a letter, then
 /// letters, digits, `$` or `'`), or a single math-operator character such as `→`.
 /// The empty string counts as valid.
+#[must_use]
 pub fn is_valid_symbol(s: &[u8]) -> bool {
     match s {
         [] => true,
