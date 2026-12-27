@@ -70,6 +70,22 @@ pub fn utf8_substr(s: &[u8], start: usize, width: usize) -> &[u8] {
 pub fn hash(s: &[u8]) -> HashCode {
     // Bytes are treated as unsigned (0–255). D's version used C `char`, so its
     // result for non-ASCII bytes depended on the platform; this one doesn't.
+    //
+    // Known weaknesses, kept on purpose: this is Java's String.hashCode, so
+    // collisions are easy to construct ("Aa" and "BB" both hash to 2112), and
+    // the net hash, built from row hashes, inherits them. Multiplying and adding
+    // mod 2^64 only carries information upward, so the low bits of the result
+    // depend only on the low bits of the input, and M2's hash tables pick a
+    // bucket from exactly those low bits (`h & (size - 1)` in d/hashtables.dd).
+    //
+    // Do not "improve" the formula: hash values are user-visible, are asserted
+    // by M2's own tests (m2/basictests/hashcodes.m2 expects
+    // hash "asdf" == 3003444), and determine hash-table iteration order, which
+    // shows up in printed output. If bucket distribution matters, fix it when
+    // porting the hash tables instead, by passing the hash through a 64-bit
+    // finalizer (e.g. SplitMix64's) before taking the bucket index. Never use
+    // std's DefaultHasher for user-visible hashes: it is randomly seeded per
+    // process.
     let mut h: HashCode = 0;
     for &c in s {
         h = h.wrapping_mul(31).wrapping_add(HashCode::from(c));

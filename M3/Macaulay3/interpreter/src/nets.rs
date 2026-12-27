@@ -3,7 +3,8 @@
 //! Nets: two-dimensional blocks of text with a baseline, used to print
 //! expressions such as fractions, matrices, and subscripts.
 
-use crate::strings::{strnumcmp, utf8_characters, utf8_width};
+use crate::arithmetic::HashCode;
+use crate::strings::{hash as string_hash, strnumcmp, utf8_characters, utf8_width};
 use std::cmp::Ordering;
 
 /// A rectangular block of text rows, aligned to other nets by its baseline.
@@ -18,26 +19,6 @@ pub struct Net {
 }
 
 impl Net {
-    /// Number of rows above the baseline; the row at index `height - 1` sits
-    /// on the baseline. Can be zero or negative when the net has been lowered,
-    /// in which case the baseline lies above the first row.
-    #[must_use]
-    pub fn height(&self) -> i32 {
-        self.height
-    }
-
-    /// Width of the net in characters (not bytes).
-    #[must_use]
-    pub fn width(&self) -> usize {
-        self.width
-    }
-
-    /// The rows of the net, from top to bottom.
-    #[must_use]
-    pub fn body(&self) -> &[Vec<u8>] {
-        &self.body
-    }
-
     /// Turns a byte string into a net, one row per line, with the baseline on
     /// the first row. Tabs are expanded to the next multiple of 8 columns.
     ///
@@ -65,10 +46,53 @@ impl Net {
         }
     }
 
-    /// The rows joined with `\n`, without a trailing newline.
+    /// Number of rows above the baseline; the row at index `height - 1` sits
+    /// on the baseline. Can be zero or negative when the net has been lowered,
+    /// in which case the baseline lies above the first row.
     #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.body.join(&b'\n')
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    /// Width of the net in characters (not bytes).
+    #[must_use]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// The rows of the net, from top to bottom.
+    #[must_use]
+    pub fn body(&self) -> &[Vec<u8>] {
+        &self.body
+    }
+
+    /// Number of rows at or below the baseline.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the net has more than `i32::MAX` rows.
+    #[must_use]
+    pub fn depth(&self) -> i32 {
+        i32::try_from(self.body.len()).expect("net has too many rows") - self.height
+    }
+
+    /// M2's hash code for the net, computed from its height, width, and rows.
+    ///
+    /// Nets that are `==` always have the same hash code.
+    #[must_use]
+    pub fn hash(&self) -> HashCode {
+        // Built on strings::hash; see the comment there for its known
+        // weaknesses. The values must match M2's (they are user-visible), so
+        // the formula follows hash(n:Net) in d/nets.d exactly.
+        let mut h = i64::from(self.height).cast_unsigned();
+        let w = self.width as HashCode;
+
+        h = h.wrapping_mul(3457).wrapping_add(w.wrapping_mul(7753));
+
+        for s in &self.body {
+            h = h.wrapping_mul(77).wrapping_add(string_hash(s));
+        }
+        h
     }
 
     /// Shifts the net up by `i` rows relative to the baseline.
@@ -88,14 +112,10 @@ impl Net {
         self.raise(-i)
     }
 
-    /// Number of rows at or below the baseline.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the net has more than `i32::MAX` rows.
+    /// The rows joined with `\n`, without a trailing newline.
     #[must_use]
-    pub fn depth(&self) -> i32 {
-        i32::try_from(self.body.len()).expect("net has too many rows") - self.height
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.body.join(&b'\n')
     }
 
     /// Stacks the nets top to bottom. The result keeps the first net's baseline
@@ -596,5 +616,61 @@ mod tests {
         };
         assert_ne!(narrow, wide);
         assert_cmp(&narrow, &wide, Ordering::Equal);
+    }
+
+    // AI generated test
+    #[test]
+    fn hash_matches_m2_for_one_row_nets() {
+        // values from M2 1.26.05: hash net "", hash net "a", hash net "ab"
+        assert_eq!(Net::from_bytes(b"").hash(), 266_189); // (1*3457 + 0) * 77
+        assert_eq!(Net::from_bytes(b"a").hash(), 863_267); // (3457 + 7753) * 77 + 97
+        assert_eq!(Net::from_bytes(b"ab").hash(), 1_463_256);
+    }
+
+    // AI generated test
+    #[test]
+    fn hash_matches_m2_for_several_rows() {
+        // M2: hash net "a\nbc"
+        assert_eq!(Net::from_bytes(b"a\nbc").hash(), 112_442_233);
+    }
+
+    // AI generated test
+    #[test]
+    fn hash_matches_m2_for_raised_and_lowered_nets() {
+        // M2: hash (net "a")^2 and hash (net "a")^-3
+        assert_eq!(Net::from_bytes(b"a").raise(2).hash(), 1_395_645);
+        assert_eq!(Net::from_bytes(b"a").lower(3).hash(), 64_700); // 839 * 77 + 97
+    }
+
+    // AI generated test
+    #[test]
+    fn hash_wraps_a_negative_start_like_m2() {
+        // M2: hash (net "a")^-5 is 2^64 - 467678. The starting value
+        // -4*3457 + 7753 = -6075 is negative and wraps around mod 2^64.
+        assert_eq!(
+            Net::from_bytes(b"a").lower(5).hash(),
+            18_446_744_073_709_083_938
+        );
+    }
+
+    // AI generated test
+    #[test]
+    fn hash_depends_on_height_width_and_rows() {
+        let n = Net::from_bytes(b"M\n2");
+        assert_ne!(n.hash(), n.clone().raise(1).hash(), "height");
+        let wide = Net {
+            width: 5,
+            ..n.clone()
+        };
+        assert_ne!(n.hash(), wide.hash(), "width");
+        assert_ne!(n.hash(), Net::from_bytes(b"M\n3").hash(), "rows");
+    }
+
+    // AI generated test
+    #[test]
+    fn hash_inherits_string_collisions() {
+        // documents a known weakness (see the comment in strings::hash):
+        // "Aa" and "BB" collide as strings, so nets of them collide too
+        assert_eq!(Net::from_bytes(b"Aa").hash(), Net::from_bytes(b"BB").hash());
     }
 }
