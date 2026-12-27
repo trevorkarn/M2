@@ -8,6 +8,7 @@
 //! Byte-string utilities. M2 strings are arbitrary bytes, not guaranteed UTF-8.
 
 use crate::arithmetic::HashCode;
+use std::cmp::Ordering;
 
 /// Length in bytes of the UTF-8 character whose first byte is `c`.
 ///
@@ -70,6 +71,72 @@ pub fn hash(s: &[u8]) -> HashCode {
         h = h.wrapping_mul(31).wrapping_add(HashCode::from(c));
     }
     h & 0x7fff_ffff
+}
+
+/// This function is responsible for sorting M2 strings.
+/// It follows normal dictionary alphabetical order, except
+/// when looking at digits. It will sort (e.g.) "x9" < "x10",
+/// even though dictionary ordering would do the opposite.
+///
+/// Comparison of strings is implemented so that symbols come
+/// before alphanumeric characters, upper and lower case
+/// characters are sorted together, and strings of digits are
+/// sorted by size of the implied number.
+///
+/// Two details are easy to miss. Strings that differ only in case sort
+/// uppercase first, decided by the first position where the case differs
+/// ("Ab" < "aB"). And a run of digits is compared by its length before its
+/// value, so leading zeros make a number "longer": "x9" < "x02" < "x10".
+pub fn strnumcmp(s: &[u8], t: &[u8]) -> Ordering {
+    // This intentionally uses the ASCII classes (is_ascii_alphanumeric,
+    // is_ascii_digit), not ctype::is_alnum. ctype describes which bytes may
+    // appear in an M2 identifier, where ' and $ and bytes >= 128 count as
+    // alphanumeric; M2's sort order treats all of those as symbols, so that
+    // "a'" < "ab" and "é" < "a". The strnumcmp_*_before_letter tests check this.
+    let mut tie = Ordering::Equal;
+    // walk through both strings position by position
+    for (i, (&a, &b)) in s.iter().zip(t).enumerate() {
+        // if both are digits, compare by length
+        if a.is_ascii_digit() && b.is_ascii_digit() {
+            let s_digit = s[i..].iter().take_while(|b| b.is_ascii_digit());
+            let s_digit_len = s_digit.count();
+
+            let t_digit = t[i..].iter().take_while(|b| b.is_ascii_digit());
+            let t_digit_len = t_digit.count();
+
+            let o = s_digit_len.cmp(&t_digit_len);
+
+            if o != Ordering::Equal {
+                return o;
+            }
+        }
+
+        match (a.is_ascii_alphanumeric(), b.is_ascii_alphanumeric()) {
+            (true, false) => return Ordering::Greater,
+            (false, true) => return Ordering::Less,
+            (false, false) => {
+                if a != b {
+                    return a.cmp(&b);
+                }
+            }
+            (true, true) =>
+            // this is the lexicographic check
+            {
+                let o = a.to_ascii_uppercase().cmp(&b.to_ascii_uppercase());
+                if o != Ordering::Equal {
+                    return o;
+                } else if tie == Ordering::Equal {
+                    // in this case, the letters are the same,
+                    // but perhaps different cases. Remember only
+                    // The first case difference
+                    if a != b {
+                        tie = a.cmp(&b)
+                    }
+                }
+            }
+        }
+    }
+    s.len().cmp(&t.len()).then(tie)
 }
 
 #[cfg(test)]
@@ -165,5 +232,114 @@ mod tests {
         // overflows u64 many times over; must not panic in debug builds
         let h = hash(&[b'x'; 100]);
         assert!(h <= 0x7fff_ffff, "result must be masked to 31 bits");
+    }
+
+    #[test]
+    fn digit_sort() {
+        let expected_order = vec![
+            "7", "007", "a#", "a1b2", "a1b10", "ab", "apple", "Banana", "x", "x1a", "x2", "X9",
+            "x9", "x02", "x10", "xa",
+        ];
+        let mut w = expected_order.clone();
+        w.reverse(); // now the wrong order
+        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+
+        assert_eq!(w, expected_order);
+    }
+
+    #[test]
+    fn capital_sort() {
+        // This is the order from Macaulay2, version 1.26.05
+        let expected_order = vec!["Apple", "apple"];
+        let mut w = expected_order.clone();
+        w.reverse(); // now the wrong order
+        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        assert_eq!(w, expected_order);
+    }
+
+    #[test]
+    fn doctest_sort() {
+        // This comes directly from M2 documentation
+        let mut w = vec!["a11", "a1", "a2", "A11", "A1", "A2", "B2"];
+        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        let expected_order = vec!["A1", "a1", "A2", "a2", "A11", "a11", "B2"];
+        assert_eq!(w, expected_order);
+    }
+
+    #[test]
+    fn samelen_digit_sort() {
+        let expected_order = vec!["x100", "x101"];
+        let mut w = vec!["x101", "x100"];
+        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        assert_eq!(w, expected_order);
+    }
+
+    #[test]
+    fn difflen_digit_sort() {
+        let expected_order = vec!["23", "1000"];
+        let mut w = expected_order.clone();
+        w.reverse();
+        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        assert_eq!(w, expected_order);
+    }
+
+    #[test]
+    fn basic_numbers_sort() {
+        let expected_order = vec!["10", "11", "12", "23", "55", "1000"];
+        let mut w = expected_order.clone();
+        w.reverse();
+        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        assert_eq!(w, expected_order);
+    }
+
+    #[test]
+    fn x_strings() {
+        let expected_order = vec!["x", "x1a", "x2", "X9", "x9", "x02", "x10", "xa"];
+        let mut w = vec!["X9", "x1a", "x2", "x9", "x02", "x10", "xa", "x"];
+        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        assert_eq!(w, expected_order);
+    }
+
+    // AI generated test helper
+    // checks that s sorts before t, in both argument orders
+    fn assert_before(s: &str, t: &str) {
+        assert_eq!(
+            strnumcmp(s.as_bytes(), t.as_bytes()),
+            Ordering::Less,
+            "{s:?} vs {t:?}"
+        );
+        assert_eq!(
+            strnumcmp(t.as_bytes(), s.as_bytes()),
+            Ordering::Greater,
+            "{t:?} vs {s:?}"
+        );
+    }
+
+    // AI generated test
+    #[test]
+    fn strnumcmp_first_case_difference_decides() {
+        // M2: sort {"aB", "Ab"} gives {Ab, aB}; the later b/B difference must not win
+        assert_before("Ab", "aB");
+    }
+
+    // AI generated test
+    #[test]
+    fn strnumcmp_symbol_before_letter() {
+        // M2: sort {"a", "_"} gives {_, a}, although '_' (95) > 'A' (65)
+        assert_before("_", "a");
+    }
+
+    // AI generated test
+    #[test]
+    fn strnumcmp_non_ascii_before_letter() {
+        // M2: sort {"a", "é"} gives {é, a}; bytes >= 128 are not alphanumeric here
+        assert_before("é", "a");
+    }
+
+    // AI generated test
+    #[test]
+    fn strnumcmp_apostrophe_before_letter() {
+        // M2: sort {"ab", "a'"} gives {a', ab}; ' is not alphanumeric here
+        assert_before("a'", "ab");
     }
 }
