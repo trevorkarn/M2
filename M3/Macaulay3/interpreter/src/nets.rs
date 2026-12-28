@@ -4,8 +4,14 @@
 //! expressions such as fractions, matrices, and subscripts.
 
 use crate::arithmetic::HashCode;
-use crate::strings::{hash as string_hash, strnumcmp, utf8_characters, utf8_width};
+use crate::ctype::is_alnum;
+use crate::strings::{hash as string_hash, strnumcmp, utf8_characters, utf8_substr, utf8_width};
 use std::cmp::Ordering;
+
+/// When wrapping a net, a nicer cut (at a blank column, or between "words")
+/// is only used if the strip stays at least `1 / WRAP_MIN_FRACTION` of the
+/// wrap width; otherwise the net is cut at the full width.
+const WRAP_MIN_FRACTION: usize = 3;
 
 /// A rectangular block of text rows, aligned to other nets by its baseline.
 ///
@@ -16,6 +22,51 @@ pub struct Net {
     height: i32,
     width: usize,
     body: Vec<Vec<u8>>,
+}
+
+/// Where `wrap` ends one strip and starts the next.
+#[derive(Debug, PartialEq, Eq)]
+struct Cut {
+    strip_end: usize,  // the current strip ends before this column
+    next_start: usize, // the next strip starts at this column
+}
+
+/// Finds the blank column closest to `max_end`, searching back no further
+/// than `strip_start + min_strip_len - 1`, and cuts there, skipping the
+/// blank column itself. `None` if there is no such column.
+fn cut_at_blank_column(
+    row_chars: &[Vec<&[u8]>],
+    strip_start: usize,
+    max_end: usize,
+    min_strip_len: usize,
+) -> Option<Cut> {
+    (strip_start + min_strip_len - 1..=max_end)
+        .rev()
+        .find(|&i| is_blank_column(row_chars, i))
+        .map(|i| Cut {
+            strip_end: i,
+            next_start: i + 1,
+        })
+}
+
+/// Finds the column closest to `max_end` where the net can be cut without
+/// splitting an identifier, a number, an operator, or a decimal (see
+/// [`can_split_at`]), searching back no further than `strip_start +
+/// min_strip_len`. The cut falls between two columns, so nothing is skipped:
+/// the next strip starts where this one ends. `None` if there is no such column.
+fn cut_between_words(
+    row_chars: &[Vec<&[u8]>],
+    strip_start: usize,
+    max_end: usize,
+    min_strip_len: usize,
+) -> Option<Cut> {
+    (strip_start + min_strip_len..=max_end)
+        .rev()
+        .find(|&i| can_split_at(row_chars, i))
+        .map(|i| Cut {
+            strip_end: i,
+            next_start: i,
+        })
 }
 
 impl Net {
@@ -177,6 +228,178 @@ impl Net {
             body,
         }
     }
+
+    /// The part of the net in columns `start..start + len`, as a new net with
+    /// the same height. Columns are characters, not bytes. If fewer than `len`
+    /// columns are left after `start`, the result stops at the right edge; rows
+    /// that do not reach `start` become empty rows.
+    ///
+    /// `start` must be at most the net's width.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `start` is past the net's width.
+    fn columns(&self, start: usize, len: usize) -> Net {
+        assert!(
+            start <= self.width,
+            "columns: start {start} is past the net's width {}",
+            self.width
+        );
+
+        let width = len.min(self.width - start);
+
+        Net {
+            height: self.height,
+            width,
+            body: self
+                .body
+                .iter()
+                .map(|row| utf8_substr(row, start, width).to_vec())
+                .collect(),
+        }
+    }
+
+    /// Removes empty rows from the top and bottom of the net; empty rows in
+    /// between are kept. The width is unchanged, and the height goes down by the
+    /// number of rows removed from the top, but never below 1. If every row is
+    /// empty, one empty row is kept and the height is unchanged.
+    fn trim_vertical(mut self) -> Net {
+        let Some(first_nonempty) = self.body.iter().position(|row| !row.is_empty()) else {
+            return Net {
+                body: vec![Vec::new()],
+                ..self
+            };
+        };
+
+        let last_nonempty = self
+            .body
+            .iter()
+            .rposition(|row| !row.is_empty())
+            .expect("position found a non-empty row");
+
+        let removed = i32::try_from(first_nonempty).expect("net has too many rows");
+        self.height = (self.height - removed).max(1);
+
+        self.body.truncate(last_nonempty + 1);
+        self.body.drain(..first_nonempty);
+        self
+    }
+
+    /// Splits the net into strips at most `width` columns wide and stacks them,
+    /// preferring to cut at blank columns, then between words. If `sep` is given,
+    /// a line of that byte separates the strips. A net that already fits, or a
+    /// `width` of 0, is returned unchanged.
+    pub fn wrap(self, width: usize, sep: Option<u8>) -> Net {
+        // TODO: M2 limits the separator to one byte; a one-character (multi-byte)
+        // separator would need display widths, see utf8_width.
+        if width == 0 || self.width <= width {
+            return self;
+        }
+
+        // PSEUDOCODE (temporary; delete as it gets implemented)
+        //
+        // row_chars     = each row of self.body split into characters (utf8_characters)
+        let row_chars: Vec<Vec<&[u8]>> = self
+            .body
+            .iter()
+            .map(|row| utf8_characters(row).collect())
+            .collect();
+
+        let min_strip_len = (self.width / WRAP_MIN_FRACTION).max(1);
+
+        // let mut strip_ranges = vec![];
+
+        let strip_start = 0;
+
+        // this loop will split the net into `strips` which are the
+        // rows of the new body
+        loop {
+            let max_end = strip_start + width;
+
+            // a `Cut` indexes the portion of a body line to cut into a strip
+            let cut = if max_end >= self.width {
+                Cut {
+                    strip_end: self.width,
+                    next_start: self.width,
+                }
+            } else {
+                cut_at_blank_column(&row_chars, strip_start, max_end, min_strip_len)
+                    .or_else(|| cut_between_words(&row_chars, strip_start, max_end, min_strip_len))
+                    .unwrap_or(Cut {
+                        strip_end: max_end,
+                        next_start: max_end,
+                    })
+            };
+        }
+
+        // loop:
+        //     max_end = strip_start + width        // the furthest this strip may reach
+        //
+        //     cut =
+        //         if max_end >= self.width:
+        //             Cut { strip_end: self.width, next_start: self.width }    // the rest fits
+        //         else:
+        //             cut_at_blank_column(row_chars, strip_start, max_end, min_strip_len)
+        //                 .or_else(|| cut_between_words(row_chars, strip_start, max_end, min_strip_len))
+        //                 .unwrap_or(Cut { strip_end: max_end, next_start: max_end })   // hard cut
+        //
+        //     // 1. finish this strip: drop blank columns at its end, then record it
+        //     strip_end = cut.strip_end
+        //     while strip_end > strip_start and is_blank_column(row_chars, strip_end - 1):
+        //         strip_end -= 1
+        //     strip_ranges.push(strip_start..strip_end)
+        //
+        //     // 2. only then move on: drop blank columns at the start of the next strip
+        //     strip_start = cut.next_start        // assign, no `let` (no shadowing!)
+        //     while strip_start < self.width and is_blank_column(row_chars, strip_start):
+        //         strip_start += 1
+        //     if strip_start >= self.width:
+        //         break
+        //
+        // strips = for each range in strip_ranges:
+        //              self.columns(range.start, range.len()).trim_vertical()
+        //
+        // match sep:
+        //     None    => Net::vertical_join(strips)
+        //     Some(c) => separator = Net::from_bytes(c repeated width times)
+        //                Net::vertical_join(strips with `separator` inserted between each pair)
+        //
+        //     (Write the insertion as an explicit loop: push the separator before
+        //     every strip except the first. Keep the TODO below next to that loop.)
+        //     TODO: When Iterator::intersperse_with is stable (rust-lang/rust#79524),
+        //     this loop can use it.
+        //
+        // Helpers (free functions, next to is_blank_column):
+        //
+        // cut_at_blank_column(row_chars, strip_start, max_end, min_strip_len) -> Option<Cut>:
+        //     if is_blank_column(row_chars, max_end):
+        //         return Some(Cut { strip_end: max_end, next_start: max_end + 1 })
+        //     search col from max_end down to strip_start + min_strip_len:
+        //         if is_blank_column(row_chars, col - 1):
+        //             return Some(Cut { strip_end: col - 1, next_start: col })
+        //     None
+        //
+        // cut_between_words(row_chars, strip_start, max_end, min_strip_len) -> Option<Cut>:
+        //     search col from max_end down to strip_start + min_strip_len:
+        //         if can_split_at(row_chars, col):
+        //             return Some(Cut { strip_end: col, next_start: col })
+        //     None
+        //
+        // ("search col from a down to b" is (b..=a).rev().find_map(...))
+        //
+        // Helpers (methods on Net):
+        //
+        // columns(&self, start, len) -> Net:            // the columns start..start+len
+        //     len = min(len, self.width - start)
+        //     Net { height: self.height, width: len,
+        //           body: each row -> utf8_substr(row, start, len) }
+        //
+        // trim_vertical(self) -> Net:                   // drop empty rows at the top and bottom
+        //     first = first non-empty row,  last = last non-empty row
+        //         (keep at least one row, even if all are empty)
+        //     Net { height: max(self.height - first, 1), width: self.width,
+        //           body: rows first..=last }
+    }
 }
 
 /// Compares the rows of `a` and `b` pairwise with `strnumcmp` and returns the
@@ -201,6 +424,38 @@ pub fn net_cmp(a: &Net, b: &Net) -> Ordering {
         .cmp(&b.height)
         .then_with(|| rows_cmp(a, b))
         .then_with(|| a.body.len().cmp(&b.body.len()))
+}
+
+/// Whether column `i` is blank in every row: each row either has a space there
+/// or is too short to reach it. `rows` holds each row split into characters.
+fn is_blank_column(rows: &[Vec<&[u8]>], i: usize) -> bool {
+    rows.iter().all(|row| row.get(i).is_none_or(|&c| c == b" "))
+}
+
+fn splits_something(c1: u8, c2: u8) -> bool {
+    let is_symbol = |c: u8| !is_alnum(c) && c != b' ';
+
+    (is_alnum(c1) && is_alnum(c2)) || // rule 1: word | word
+    (is_symbol(c1) && is_symbol(c2)) ||
+    (c1.is_ascii_digit() && c2 == b'.') ||
+    (c2.is_ascii_digit() && c1 == b'.')
+}
+/// Whether a net may be cut between columns `i - 1` and `i` without splitting
+/// an identifier, a number, an operator, or a decimal like `3.14`.
+/// `rows` holds each row split into characters.
+fn can_split_at(rows: &[Vec<&[u8]>], i: usize) -> bool {
+    // Characters are classified by their first byte, so multi-byte math operators
+    // like × count as word characters here (bytes >= 128 are letters for is_alnum),
+    // as in M2: "a×b" is never split. Treating them as symbols, with
+    // ctype::is_math_operator, would be a deliberate change from M2's output.
+    if i == 0 {
+        return false;
+    }
+
+    rows.iter().all(|row| match row.get(i - 1..=i) {
+        Some(&[x, y]) => !splits_something(x[0], y[0]),
+        _ => true,
+    })
 }
 
 fn untabify(s: &[u8]) -> Vec<u8> {
@@ -672,5 +927,406 @@ mod tests {
         // documents a known weakness (see the comment in strings::hash):
         // "Aa" and "BB" collide as strings, so nets of them collide too
         assert_eq!(Net::from_bytes(b"Aa").hash(), Net::from_bytes(b"BB").hash());
+    }
+
+    // AI generated test helper
+    // splits each row into characters, the input that the wrap helpers take
+    fn chars<'a>(rows: &[&'a str]) -> Vec<Vec<&'a [u8]>> {
+        rows.iter()
+            .map(|r| utf8_characters(r.as_bytes()).collect())
+            .collect()
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_column_in_one_row() {
+        let rows = chars(&["ab cd"]);
+        assert!(is_blank_column(&rows, 2));
+        assert!(!is_blank_column(&rows, 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_column_must_be_blank_in_every_row() {
+        assert!(!is_blank_column(&chars(&["a b", "abc"]), 1));
+        assert!(is_blank_column(&chars(&["a b", "c d"]), 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_column_short_rows_count_as_blank() {
+        // a row that does not reach column i is padding there
+        assert!(is_blank_column(&chars(&["ab d", "a"]), 2));
+        assert!(!is_blank_column(&chars(&["abcd", "a"]), 2));
+        // past the end of every row
+        assert!(is_blank_column(&chars(&["ab", "a"]), 5));
+        assert!(is_blank_column(&chars(&[]), 0));
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_column_counts_characters_not_bytes() {
+        // é is two bytes but one column, so the space is column 1
+        let rows = chars(&["é b"]);
+        assert!(!is_blank_column(&rows, 0));
+        assert!(is_blank_column(&rows, 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn split_never_at_column_zero() {
+        assert!(!can_split_at(&chars(&["a+b"]), 0));
+    }
+
+    // AI generated test
+    #[test]
+    fn split_not_inside_identifiers_or_numbers() {
+        assert!(!can_split_at(&chars(&["ab"]), 1));
+        assert!(!can_split_at(&chars(&["12"]), 1));
+        assert!(!can_split_at(&chars(&["a1"]), 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn split_uses_m2_identifier_characters() {
+        // ' and bytes >= 128 are part of identifiers (ctype::is_alnum)
+        assert!(!can_split_at(&chars(&["x'"]), 1));
+        assert!(!can_split_at(&chars(&["αβ"]), 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn split_treats_math_operators_as_word_characters() {
+        // × starts with a byte >= 128, which is_alnum counts as a letter, so
+        // "a×b" behaves like one identifier and is never split (as in M2)
+        let rows = chars(&["a×b"]);
+        assert!(!can_split_at(&rows, 1));
+        assert!(!can_split_at(&rows, 2));
+        // next to an ASCII symbol it can still be split
+        assert!(can_split_at(&chars(&["+×"]), 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn split_not_inside_operators() {
+        // two symbols next to each other may form one operator
+        assert!(!can_split_at(&chars(&["=>"]), 1));
+        assert!(!can_split_at(&chars(&["**"]), 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn split_between_letter_and_symbol() {
+        assert!(can_split_at(&chars(&["a+"]), 1));
+        assert!(can_split_at(&chars(&["+b"]), 1));
+        // a dot next to a letter is fine
+        assert!(can_split_at(&chars(&["x.y"]), 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn split_next_to_a_space() {
+        assert!(can_split_at(&chars(&["a b"]), 1));
+        assert!(can_split_at(&chars(&["a b"]), 2));
+        assert!(can_split_at(&chars(&["+ +"]), 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn split_not_inside_decimals() {
+        // neither between a digit and a dot, nor between a dot and a digit
+        assert!(!can_split_at(&chars(&["3.14"]), 1));
+        assert!(!can_split_at(&chars(&["3.14"]), 2));
+    }
+
+    // AI generated test
+    #[test]
+    fn split_must_be_allowed_in_every_row() {
+        assert!(!can_split_at(&chars(&["a+", "bc"]), 1));
+        assert!(can_split_at(&chars(&["a+", "b-"]), 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn split_ignores_rows_that_end_before_the_cut() {
+        // the second row has no character at column 1, so it cannot be split
+        assert!(can_split_at(&chars(&["a+", "a"]), 1));
+        // cutting right after the end of a row is always fine
+        assert!(can_split_at(&chars(&["ab"]), 2));
+    }
+
+    // AI generated test helper
+    fn cut(strip_end: usize, next_start: usize) -> Option<Cut> {
+        Some(Cut {
+            strip_end,
+            next_start,
+        })
+    }
+
+    // In the tests below, columns are numbered like this:
+    //   0         1         2
+    //   0123456789012345678901
+    //   alpha beta gamma delta
+
+    // AI generated test
+    #[test]
+    fn blank_cut_right_at_the_limit() {
+        // column 10 is blank: the strip is 0..10 and the blank column is skipped
+        let rows = chars(&["alpha beta gamma delta"]);
+        assert_eq!(cut_at_blank_column(&rows, 0, 10, 3), cut(10, 11));
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_cut_found_by_searching_back() {
+        // the second strip of wrap(10, ..): from 11, limit 21, blank at column 16
+        let rows = chars(&["alpha beta gamma delta"]);
+        assert_eq!(cut_at_blank_column(&rows, 11, 21, 3), cut(16, 17));
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_cut_prefers_the_column_closest_to_the_limit() {
+        // blanks at columns 2 and 5; searching back from the limit finds 5 first
+        let rows = chars(&["ab cd efgh"]);
+        assert_eq!(cut_at_blank_column(&rows, 0, 8, 2), cut(5, 6));
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_cut_none_without_blank_columns() {
+        let rows = chars(&["abcdefghijkl"]);
+        assert_eq!(cut_at_blank_column(&rows, 0, 10, 3), None);
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_cut_ignores_blanks_too_far_back() {
+        // M2: wrap(10, net "a bcdefghijklmnopq") hard-cuts, because the blank at
+        // column 1 is further back than the search may go
+        let rows = chars(&["a bcdefghijklmnopq"]);
+        assert_eq!(cut_at_blank_column(&rows, 0, 10, 3), None);
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_cut_search_boundary() {
+        // M2: wrap(10, net "ab cdefghijklmnopq") gives "ab" first; the lowest
+        // blank column accepted is strip_start + min_strip_len - 1 = 2
+        let rows = chars(&["ab cdefghijklmnopq"]);
+        assert_eq!(cut_at_blank_column(&rows, 0, 10, 3), cut(2, 3));
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_cut_column_must_be_blank_in_every_row() {
+        // column 2 is blank in the first row only
+        let rows = chars(&["ab cdefghijkl", "abcdefghijkl"]);
+        assert_eq!(cut_at_blank_column(&rows, 0, 10, 2), None);
+        // a row too short to reach column 2 counts as blank there
+        let rows = chars(&["ab cdefghijkl", "ab"]);
+        assert_eq!(cut_at_blank_column(&rows, 0, 10, 2), cut(2, 3));
+    }
+
+    // AI generated test
+    #[test]
+    fn blank_cut_counts_characters_not_bytes() {
+        // é is two bytes but one column, so the blank is column 1
+        let rows = chars(&["é bcdefghijk"]);
+        assert_eq!(cut_at_blank_column(&rows, 0, 10, 1), cut(1, 2));
+    }
+
+    // In the tests below, columns are numbered like this:
+    //   0         1
+    //   01234567890123456
+    //   x+y+z+w+x+y+z+w+x
+
+    // AI generated test
+    #[test]
+    fn word_cut_between_symbol_and_letter() {
+        // M2: wrap(10, net "x+y+z+w+x+y+z+w+x") cuts between "+" (9) and "y" (10).
+        // Nothing is skipped, so the next strip starts where this one ends.
+        let rows = chars(&["x+y+z+w+x+y+z+w+x"]);
+        assert_eq!(cut_between_words(&rows, 0, 10, 3), cut(10, 10));
+    }
+
+    // AI generated test
+    #[test]
+    fn word_cut_respects_strip_start() {
+        // a later strip: from 4, limit 14, between "+" (13) and "w" (14)
+        let rows = chars(&["x+y+z+w+x+y+z+w+x"]);
+        assert_eq!(cut_between_words(&rows, 4, 14, 3), cut(14, 14));
+    }
+
+    // AI generated test
+    #[test]
+    fn word_cut_prefers_the_column_closest_to_the_limit() {
+        // "abc+def+gh": columns 3, 4, 7 and 8 are safe; 8 is closest to the limit 9
+        let rows = chars(&["abc+def+gh"]);
+        assert_eq!(cut_between_words(&rows, 0, 9, 2), cut(8, 8));
+    }
+
+    // AI generated test
+    #[test]
+    fn word_cut_none_inside_one_long_word() {
+        let rows = chars(&["abcdefghijkl"]);
+        assert_eq!(cut_between_words(&rows, 0, 10, 3), None);
+    }
+
+    // AI generated test
+    #[test]
+    fn word_cut_search_boundary() {
+        // "ab+cdefghijkl": the only safe columns are 2 (b|+) and 3 (+|c).
+        // The lowest column searched is strip_start + min_strip_len.
+        let rows = chars(&["ab+cdefghijkl"]);
+        assert_eq!(cut_between_words(&rows, 0, 10, 3), cut(3, 3));
+        assert_eq!(cut_between_words(&rows, 0, 10, 4), None);
+    }
+
+    // AI generated test
+    #[test]
+    fn word_cut_does_not_split_operators() {
+        // "a=>bcdefgh": not between "=" and ">", so it backs up to between "a" and "="
+        let rows = chars(&["a=>bcdefgh"]);
+        assert_eq!(cut_between_words(&rows, 0, 2, 1), cut(1, 1));
+    }
+
+    // AI generated test
+    #[test]
+    fn word_cut_does_not_split_decimals() {
+        // "x=3.14159": not inside 3.14159 (columns 3, 4 and 5 are all inside
+        // the number), so it backs up to between "=" and "3"
+        let rows = chars(&["x=3.14159"]);
+        assert_eq!(cut_between_words(&rows, 0, 5, 1), cut(2, 2));
+    }
+
+    // AI generated test
+    #[test]
+    fn word_cut_must_be_safe_in_every_row() {
+        // column 3 is safe in the first row (+|c) but not in the second (c|d)
+        let rows = chars(&["ab+cd", "abcde"]);
+        assert_eq!(cut_between_words(&rows, 0, 4, 1), None);
+    }
+
+    // AI generated test
+    #[test]
+    fn columns_takes_a_range_of_columns() {
+        let n = Net::from_bytes(b"alpha beta gamma").columns(6, 4);
+        assert_eq!(n.body(), rows(&[b"beta"]));
+        assert_eq!(n.width(), 4);
+        assert_eq!(n.height(), 1);
+    }
+
+    // AI generated test
+    #[test]
+    fn columns_stops_at_the_right_edge() {
+        // asking for more columns than are left gives only the rest
+        let n = Net::from_bytes(b"abcdef").columns(4, 10);
+        assert_eq!(n.body(), rows(&[b"ef"]));
+        assert_eq!(n.width(), 2);
+    }
+
+    // AI generated test
+    #[test]
+    fn columns_of_everything_is_unchanged() {
+        let n = Net::from_bytes(b"M\n22").raise(2);
+        assert_eq!(n.columns(0, n.width()), n);
+    }
+
+    // AI generated test
+    #[test]
+    fn columns_keeps_the_height() {
+        let n = Net::from_bytes(b"abcdef").raise(2).columns(1, 3);
+        assert_eq!(n.height(), 3);
+        assert_eq!(n.body(), rows(&[b"bcd"]));
+    }
+
+    // AI generated test
+    #[test]
+    fn columns_of_short_rows() {
+        // the second row does not reach column 3, so its part is empty
+        let n = Net::from_bytes(b"abcdef\nab").columns(3, 2);
+        assert_eq!(n.body(), rows(&[b"de", b""]));
+        assert_eq!(n.width(), 2);
+    }
+
+    // AI generated test
+    #[test]
+    fn columns_counts_characters_not_bytes() {
+        // columns 1 and 2 are é and →, five bytes in total
+        let n = Net::from_bytes("aé→bc".as_bytes()).columns(1, 2);
+        assert_eq!(n.body(), vec!["é→".as_bytes().to_vec()]);
+        assert_eq!(n.width(), 2);
+    }
+
+    // AI generated test
+    #[test]
+    fn trim_vertical_without_empty_rows_is_unchanged() {
+        let n = Net::from_bytes(b"a\nb");
+        assert_eq!(n.clone().trim_vertical(), n);
+    }
+
+    // AI generated test
+    #[test]
+    fn trim_vertical_drops_empty_rows_at_the_top() {
+        // two rows above the baseline, the first of them empty: removing it
+        // leaves one row above the baseline
+        let n = Net {
+            height: 2,
+            width: 1,
+            body: rows(&[b"", b"x", b"y"]),
+        };
+        let t = n.trim_vertical();
+        assert_eq!(t.body(), rows(&[b"x", b"y"]));
+        assert_eq!(t.height(), 1);
+        assert_eq!(t.width(), 1);
+    }
+
+    // AI generated test
+    #[test]
+    fn trim_vertical_drops_empty_rows_at_the_bottom() {
+        let t = Net::from_bytes(b"x\n\n").trim_vertical();
+        assert_eq!(t.body(), rows(&[b"x"]));
+        assert_eq!(t.height(), 1);
+    }
+
+    // AI generated test
+    #[test]
+    fn trim_vertical_keeps_empty_rows_in_the_middle() {
+        let t = Net::from_bytes(b"\na\n\nb\n").trim_vertical();
+        assert_eq!(t.body(), rows(&[b"a", b"", b"b"]));
+    }
+
+    // AI generated test
+    #[test]
+    fn trim_vertical_height_is_at_least_one() {
+        // the baseline is on the first row, which is removed: height 1 - 2 is
+        // clamped to 1, as in M2
+        let t = Net::from_bytes(b"\n\nx").trim_vertical();
+        assert_eq!(t.body(), rows(&[b"x"]));
+        assert_eq!(t.height(), 1);
+    }
+
+    // AI generated test
+    #[test]
+    fn trim_vertical_keeps_one_row_when_all_are_empty() {
+        let t = Net::from_bytes(b"\n\n").trim_vertical();
+        assert_eq!(t.body(), rows(&[b""]));
+        assert_eq!(t.height(), 1);
+    }
+
+    // AI generated test
+    #[test]
+    fn trim_vertical_keeps_the_width_when_all_rows_are_empty() {
+        // a blank strip cut out of a wider net: every row is empty, but the
+        // strip is still 3 columns wide, and trimming must not change that
+        let n = Net {
+            height: 1,
+            width: 3,
+            body: rows(&[b"", b""]),
+        };
+        let t = n.trim_vertical();
+        assert_eq!(t.width(), 3);
+        assert_eq!(t.body(), rows(&[b""]));
     }
 }
