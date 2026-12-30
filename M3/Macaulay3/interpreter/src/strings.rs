@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 /// Assumes `c` is a start byte: continuation bytes (`10xxxxxx`) and invalid
 /// bytes are not detected and return 4.
 #[must_use]
-pub fn utf8_char_length(c: u8) -> usize {
+pub fn utf8_char_len(c: u8) -> usize {
     // Same fallback as utf8charlength in d/strings.d.
     match c {
         0x00..=0x7f => 1,
@@ -42,7 +42,7 @@ pub fn utf8_characters(s: &[u8]) -> impl Iterator<Item = &[u8]> {
 ///
 /// This counts characters, not bytes: `"é"` has width 1 but length 2.
 #[must_use]
-pub fn utf8_width(s: &[u8]) -> usize {
+pub fn char_count(s: &[u8]) -> usize {
     // TODO: this counts characters, not terminal columns. Some characters are
     // 2 columns wide (CJK, many emoji) and some are 0 wide (combining accents),
     // so nets containing them will be misaligned. Consider the `unicode-width`
@@ -56,7 +56,7 @@ pub fn utf8_width(s: &[u8]) -> usize {
 /// stops early if s is too short. If start + width is past the end of s
 /// then the result goes until the end of s.
 #[must_use]
-pub fn utf8_substr(s: &[u8], start: usize, width: usize) -> &[u8] {
+pub fn char_slice(s: &[u8], start: usize, width: usize) -> &[u8] {
     let mut chars = utf8_characters(s);
     // get the index in s of the start
     let begin: usize = chars.by_ref().take(start).map(<[u8]>::len).sum();
@@ -108,12 +108,13 @@ pub fn hash(s: &[u8]) -> HashCode {
 /// ("Ab" < "aB"). And a run of digits is compared by its length before its
 /// value, so leading zeros make a number "longer": "x9" < "x02" < "x10".
 #[must_use]
-pub fn strnumcmp(s: &[u8], t: &[u8]) -> Ordering {
+pub fn natural_cmp(s: &[u8], t: &[u8]) -> Ordering {
     // This intentionally uses the ASCII classes (is_ascii_alphanumeric,
-    // is_ascii_digit), not ctype::is_alnum. ctype describes which bytes may
-    // appear in an M2 identifier, where ' and $ and bytes >= 128 count as
-    // alphanumeric; M2's sort order treats all of those as symbols, so that
-    // "a'" < "ab" and "é" < "a". The strnumcmp_*_before_letter tests check this.
+    // is_ascii_digit), not char_class::is_identifier_continue. char_class
+    // describes which bytes may appear in an M2 identifier, where ' and $ and
+    // bytes >= 128 count as alphanumeric; M2's sort order treats all of those as
+    // symbols, so that "a'" < "ab" and "é" < "a". The
+    // natural_cmp_*_before_letter tests check this.
     let mut tie = Ordering::Equal;
     // walk through both strings position by position
     for (i, (&a, &b)) in s.iter().zip(t).enumerate() {
@@ -161,10 +162,10 @@ mod tests {
     // AI generated test
     #[test]
     fn char_lengths() {
-        assert_eq!(utf8_char_length(b'a'), 1);
-        assert_eq!(utf8_char_length(0xc3), 2); // first byte of ×
-        assert_eq!(utf8_char_length(0xe2), 3); // first byte of →
-        assert_eq!(utf8_char_length(0xf0), 4); // first byte of emoji
+        assert_eq!(utf8_char_len(b'a'), 1);
+        assert_eq!(utf8_char_len(0xc3), 2); // first byte of ×
+        assert_eq!(utf8_char_len(0xe2), 3); // first byte of →
+        assert_eq!(utf8_char_len(0xf0), 4); // first byte of emoji
     }
 
     // AI generated test
@@ -173,7 +174,7 @@ mod tests {
         for s in ["a", "é", "×", "→", "αβ", "🦀"] {
             let first = s.as_bytes()[0];
             let expected = s.chars().next().unwrap().len_utf8();
-            assert_eq!(utf8_char_length(first), expected, "for {s:?}");
+            assert_eq!(utf8_char_len(first), expected, "for {s:?}");
         }
     }
 
@@ -207,28 +208,28 @@ mod tests {
 
     // AI generated test
     #[test]
-    fn width() {
-        assert_eq!(utf8_width(b""), 0);
-        assert_eq!(utf8_width(b"abc"), 3);
-        assert_eq!(utf8_width("a→b".as_bytes()), 3);
-        assert_eq!(utf8_width("🦀".as_bytes()), 1);
+    fn char_counts() {
+        assert_eq!(char_count(b""), 0);
+        assert_eq!(char_count(b"abc"), 3);
+        assert_eq!(char_count("a→b".as_bytes()), 3);
+        assert_eq!(char_count("🦀".as_bytes()), 1);
         // invalid input: agrees with utf8_characters
-        assert_eq!(utf8_width(b"a\xe2"), 2);
-        assert_eq!(utf8_width(b"\x80abc"), 4);
+        assert_eq!(char_count(b"a\xe2"), 2);
+        assert_eq!(char_count(b"\x80abc"), 4);
     }
 
     // AI generated test
     #[test]
-    fn substr() {
+    fn char_slices() {
         let s = "a→bc".as_bytes();
-        assert_eq!(utf8_substr(s, 1, 2), "→b".as_bytes());
-        assert_eq!(utf8_substr(s, 0, 4), s);
-        assert_eq!(utf8_substr(s, 0, 0), b"");
+        assert_eq!(char_slice(s, 1, 2), "→b".as_bytes());
+        assert_eq!(char_slice(s, 0, 4), s);
+        assert_eq!(char_slice(s, 0, 0), b"");
         // width runs past the end: stops at the end
-        assert_eq!(utf8_substr(s, 2, 10), b"bc");
+        assert_eq!(char_slice(s, 2, 10), b"bc");
         // start past the end: empty, no panic
-        assert_eq!(utf8_substr(s, 10, 2), b"");
-        assert_eq!(utf8_substr(b"", 0, 5), b"");
+        assert_eq!(char_slice(s, 10, 2), b"");
+        assert_eq!(char_slice(b"", 0, 5), b"");
     }
 
     // AI generated test
@@ -257,7 +258,7 @@ mod tests {
         ];
         let mut w = expected_order.clone();
         w.reverse(); // now the wrong order
-        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        w.sort_by(|a, b| natural_cmp(a.as_bytes(), b.as_bytes()));
 
         assert_eq!(w, expected_order);
     }
@@ -268,7 +269,7 @@ mod tests {
         let expected_order = vec!["Apple", "apple"];
         let mut w = expected_order.clone();
         w.reverse(); // now the wrong order
-        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        w.sort_by(|a, b| natural_cmp(a.as_bytes(), b.as_bytes()));
         assert_eq!(w, expected_order);
     }
 
@@ -276,7 +277,7 @@ mod tests {
     fn doctest_sort() {
         // This comes directly from M2 documentation
         let mut w = vec!["a11", "a1", "a2", "A11", "A1", "A2", "B2"];
-        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        w.sort_by(|a, b| natural_cmp(a.as_bytes(), b.as_bytes()));
         let expected_order = vec!["A1", "a1", "A2", "a2", "A11", "a11", "B2"];
         assert_eq!(w, expected_order);
     }
@@ -285,7 +286,7 @@ mod tests {
     fn samelen_digit_sort() {
         let expected_order = vec!["x100", "x101"];
         let mut w = vec!["x101", "x100"];
-        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        w.sort_by(|a, b| natural_cmp(a.as_bytes(), b.as_bytes()));
         assert_eq!(w, expected_order);
     }
 
@@ -294,7 +295,7 @@ mod tests {
         let expected_order = vec!["23", "1000"];
         let mut w = expected_order.clone();
         w.reverse();
-        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        w.sort_by(|a, b| natural_cmp(a.as_bytes(), b.as_bytes()));
         assert_eq!(w, expected_order);
     }
 
@@ -303,7 +304,7 @@ mod tests {
         let expected_order = vec!["10", "11", "12", "23", "55", "1000"];
         let mut w = expected_order.clone();
         w.reverse();
-        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        w.sort_by(|a, b| natural_cmp(a.as_bytes(), b.as_bytes()));
         assert_eq!(w, expected_order);
     }
 
@@ -311,7 +312,7 @@ mod tests {
     fn x_strings() {
         let expected_order = vec!["x", "x1a", "x2", "X9", "x9", "x02", "x10", "xa"];
         let mut w = vec!["X9", "x1a", "x2", "x9", "x02", "x10", "xa", "x"];
-        w.sort_by(|a, b| strnumcmp(a.as_bytes(), b.as_bytes()));
+        w.sort_by(|a, b| natural_cmp(a.as_bytes(), b.as_bytes()));
         assert_eq!(w, expected_order);
     }
 
@@ -319,12 +320,12 @@ mod tests {
     // checks that s sorts before t, in both argument orders
     fn assert_before(s: &str, t: &str) {
         assert_eq!(
-            strnumcmp(s.as_bytes(), t.as_bytes()),
+            natural_cmp(s.as_bytes(), t.as_bytes()),
             Ordering::Less,
             "{s:?} vs {t:?}"
         );
         assert_eq!(
-            strnumcmp(t.as_bytes(), s.as_bytes()),
+            natural_cmp(t.as_bytes(), s.as_bytes()),
             Ordering::Greater,
             "{t:?} vs {s:?}"
         );
@@ -332,28 +333,28 @@ mod tests {
 
     // AI generated test
     #[test]
-    fn strnumcmp_first_case_difference_decides() {
+    fn natural_cmp_first_case_difference_decides() {
         // M2: sort {"aB", "Ab"} gives {Ab, aB}; the later b/B difference must not win
         assert_before("Ab", "aB");
     }
 
     // AI generated test
     #[test]
-    fn strnumcmp_symbol_before_letter() {
+    fn natural_cmp_symbol_before_letter() {
         // M2: sort {"a", "_"} gives {_, a}, although '_' (95) > 'A' (65)
         assert_before("_", "a");
     }
 
     // AI generated test
     #[test]
-    fn strnumcmp_non_ascii_before_letter() {
+    fn natural_cmp_non_ascii_before_letter() {
         // M2: sort {"a", "é"} gives {é, a}; bytes >= 128 are not alphanumeric here
         assert_before("é", "a");
     }
 
     // AI generated test
     #[test]
-    fn strnumcmp_apostrophe_before_letter() {
+    fn natural_cmp_apostrophe_before_letter() {
         // M2: sort {"ab", "a'"} gives {a', ab}; ' is not alphanumeric here
         assert_before("a'", "ab");
     }

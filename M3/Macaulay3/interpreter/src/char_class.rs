@@ -3,7 +3,7 @@
 //! Character classes for M2 source text: which bytes are letters, whitespace,
 //! or math operators, and which strings are valid symbol names.
 
-use crate::strings::utf8_char_length;
+use crate::strings::utf8_char_len;
 
 // Some of the functions defined in d/ctype.d have native Rust implementations
 // isdigit(c) -> c.is_ascii_digit()
@@ -15,15 +15,15 @@ use crate::strings::utf8_char_length;
 /// Like `u8::is_ascii_alphabetic`, but also accepts bytes 128–255,
 /// so that UTF-8 encoded characters can appear in identifiers.
 #[must_use]
-pub fn is_alpha(c: u8) -> bool {
+pub fn is_identifier_start(c: u8) -> bool {
     c.is_ascii_alphabetic() || !c.is_ascii()
 }
 
 /// Like `u8::is_ascii_alphanumeric`, but also accepts `$`, `'`, and bytes 128–255
 /// (so identifiers like `x'`, `x$`, and `αβ` are valid in M2).
 #[must_use]
-pub fn is_alnum(c: u8) -> bool {
-    is_alpha(c) || c.is_ascii_digit() || matches!(c, b'$' | b'\'')
+pub fn is_identifier_continue(c: u8) -> bool {
+    is_identifier_start(c) || c.is_ascii_digit() || matches!(c, b'$' | b'\'')
 }
 
 /// Whether `c` is a space, tab, or carriage return.
@@ -31,7 +31,7 @@ pub fn is_alnum(c: u8) -> bool {
 /// Unlike `u8::is_ascii_whitespace`, this excludes `\n`, which M2 treats as
 /// significant, and form feed (`\x0c`).
 #[must_use]
-pub fn is_white(c: u8) -> bool {
+pub fn is_inline_whitespace(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\r')
 }
 
@@ -39,7 +39,7 @@ pub fn is_white(c: u8) -> bool {
 ///
 /// Unlike `u8::is_ascii_whitespace`, this excludes form feed (`\x0c`).
 #[must_use]
-pub fn is_space(c: u8) -> bool {
+pub fn is_whitespace(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\r' | b'\n')
 }
 
@@ -67,10 +67,10 @@ pub fn is_math_operator(c1: u8, c2: u8) -> bool {
 pub fn is_valid_symbol(s: &[u8]) -> bool {
     match s {
         [] => true,
-        &[a, b, ..] if is_math_operator(a, b) => s.len() == utf8_char_length(a),
+        &[a, b, ..] if is_math_operator(a, b) => s.len() == utf8_char_len(a),
         &[first, ..] => {
-            is_alpha(first)
-                && s.iter().copied().all(is_alnum)
+            is_identifier_start(first)
+                && s.iter().copied().all(is_identifier_continue)
                 && !s.windows(2).any(|w| is_math_operator(w[0], w[1]))
         }
     }
@@ -108,13 +108,19 @@ mod tests {
 
     #[test]
     fn check_weird_alnums() {
-        assert!(is_alnum(b'$'), "mismatch with $");
-        assert!(is_alnum(b'\''), "mismatch with single quote \'");
-        assert!(!is_alnum(b'"'), "mismatch with double quote \"");
-        assert!(is_alnum(b'M'), "mismatch with M");
-        assert!(is_alnum(b'2'), "mismatch with 2");
-        assert!(is_alnum(200), "mismatch with unicode");
-        assert!(!is_alnum(b'_'), "mismatch with underscore");
+        assert!(is_identifier_continue(b'$'), "mismatch with $");
+        assert!(
+            is_identifier_continue(b'\''),
+            "mismatch with single quote \'"
+        );
+        assert!(
+            !is_identifier_continue(b'"'),
+            "mismatch with double quote \""
+        );
+        assert!(is_identifier_continue(b'M'), "mismatch with M");
+        assert!(is_identifier_continue(b'2'), "mismatch with 2");
+        assert!(is_identifier_continue(200), "mismatch with unicode");
+        assert!(!is_identifier_continue(b'_'), "mismatch with underscore");
     }
 
     // AI generated test

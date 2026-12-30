@@ -4,8 +4,8 @@
 //! expressions such as fractions, matrices, and subscripts.
 
 use crate::arithmetic::HashCode;
-use crate::ctype::is_alnum;
-use crate::strings::{hash as string_hash, strnumcmp, utf8_characters, utf8_substr, utf8_width};
+use crate::char_class::is_identifier_continue;
+use crate::strings::{char_count, char_slice, hash as string_hash, natural_cmp, utf8_characters};
 use std::cmp::Ordering;
 
 /// When wrapping a net, a nicer cut (at a blank column, or between "words")
@@ -80,9 +80,9 @@ fn is_blank_column(rows: &[Vec<&[u8]>], i: usize) -> bool {
 /// Whether cutting between two characters, given by their first bytes `c1`
 /// and `c2`, would split an identifier, a number, an operator, or a decimal.
 fn splits_something(c1: u8, c2: u8) -> bool {
-    let is_symbol = |c: u8| !is_alnum(c) && c != b' ';
+    let is_symbol = |c: u8| !is_identifier_continue(c) && c != b' ';
 
-    (is_alnum(c1) && is_alnum(c2)) || // word | word
+    (is_identifier_continue(c1) && is_identifier_continue(c2)) || // word | word
     (is_symbol(c1) && is_symbol(c2)) || // symbol | symbol
     (c1.is_ascii_digit() && c2 == b'.') || // digit next to .
     (c2.is_ascii_digit() && c1 == b'.') // . next to digit
@@ -93,9 +93,10 @@ fn splits_something(c1: u8, c2: u8) -> bool {
 /// `rows` holds each row split into characters.
 fn can_split_at(rows: &[Vec<&[u8]>], i: usize) -> bool {
     // Characters are classified by their first byte, so multi-byte math operators
-    // like × count as word characters here (bytes >= 128 are letters for is_alnum),
-    // as in M2: "a×b" is never split. Treating them as symbols, with
-    // ctype::is_math_operator, would be a deliberate change from M2's output.
+    // like × count as word characters here (bytes >= 128 are identifier
+    // characters for is_identifier_continue), as in M2: "a×b" is never split.
+    // Treating them as symbols, with char_class::is_math_operator, would be a
+    // deliberate change from M2's output.
     if i == 0 {
         return false;
     }
@@ -125,7 +126,7 @@ impl Net {
 
         let body: Vec<Vec<u8>> = lines.into_iter().map(untabify).collect();
 
-        let width = body.iter().map(|row| utf8_width(row)).max().unwrap_or(0);
+        let width = body.iter().map(|row| char_count(row)).max().unwrap_or(0);
 
         Self {
             height: 1,
@@ -168,7 +169,7 @@ impl Net {
     ///
     /// Nets that are `==` always have the same hash code.
     #[must_use]
-    pub fn hash(&self) -> HashCode {
+    pub fn hash_code(&self) -> HashCode {
         // Built on strings::hash; see the comment there for its known
         // weaknesses. The values must match M2's (they are user-visible), so
         // the formula follows hash(n:Net) in d/nets.d exactly.
@@ -249,7 +250,7 @@ impl Net {
                         if !line.is_empty() {
                             end = row.len();
                         }
-                        let pad = n.width - utf8_width(line);
+                        let pad = n.width - char_count(line);
                         row.resize(row.len() + pad, b' ');
                     }
                     None => {
@@ -291,7 +292,7 @@ impl Net {
             body: self
                 .body
                 .iter()
-                .map(|row| utf8_substr(row, start, width).to_vec())
+                .map(|row| char_slice(row, start, width).to_vec())
                 .collect(),
         }
     }
@@ -329,7 +330,7 @@ impl Net {
     #[must_use]
     pub fn wrap(self, max_width: usize, sep: Option<u8>) -> Self {
         // TODO: M2 limits the separator to one byte; a one-character (multi-byte)
-        // separator would need display widths, see utf8_width.
+        // separator would need display widths, see char_count.
         if max_width == 0 || self.width <= max_width {
             return self;
         }
@@ -410,11 +411,11 @@ impl Net {
     }
 }
 
-/// Compares the rows of `a` and `b` pairwise with `strnumcmp` and returns the
+/// Compares the rows of `a` and `b` pairwise with `natural_cmp` and returns the
 /// first difference, or `Equal` if one net's rows are a prefix of the other's.
 fn rows_cmp(a: &Net, b: &Net) -> Ordering {
     for (s, t) in a.body.iter().zip(&b.body) {
-        let o = strnumcmp(s, t);
+        let o = natural_cmp(s, t);
         if o.is_ne() {
             return o;
         }
@@ -423,7 +424,7 @@ fn rows_cmp(a: &Net, b: &Net) -> Ordering {
 }
 
 /// Compares two nets: by height first (taller is greater), then row by row
-/// in the order of [`strnumcmp`], then by number
+/// in the order of [`natural_cmp`], then by number
 /// of rows (fewer is less). The width is ignored, so nets that differ only in
 /// width compare as equal even though they are not `==`.
 #[must_use]
@@ -460,9 +461,9 @@ mod tests {
 
     #[test]
     fn untabify_check() {
-        assert_eq!(utf8_width(&untabify(b"M\t2")), 9);
+        assert_eq!(char_count(&untabify(b"M\t2")), 9);
         // the old D version of the next test would give 8.
-        assert_eq!(utf8_width(&untabify("é\t2".as_bytes())), 9);
+        assert_eq!(char_count(&untabify("é\t2".as_bytes())), 9);
         assert_eq!(untabify(b"\t").len(), 8);
         assert_eq!(untabify(b"Macaulay\t2").len(), 17);
         assert_eq!(untabify(b"").len(), 0);
@@ -819,7 +820,7 @@ mod tests {
 
     // AI generated test
     #[test]
-    fn net_cmp_uses_strnumcmp_for_rows() {
+    fn net_cmp_uses_natural_cmp_for_rows() {
         // M2: (net "x9") ? (net "x10") gives <; plain byte order would say >
         assert_cmp(
             &Net::from_bytes(b"x9"),
@@ -853,24 +854,24 @@ mod tests {
     #[test]
     fn hash_matches_m2_for_one_row_nets() {
         // values from M2 1.26.05: hash net "", hash net "a", hash net "ab"
-        assert_eq!(Net::from_bytes(b"").hash(), 266_189); // (1*3457 + 0) * 77
-        assert_eq!(Net::from_bytes(b"a").hash(), 863_267); // (3457 + 7753) * 77 + 97
-        assert_eq!(Net::from_bytes(b"ab").hash(), 1_463_256);
+        assert_eq!(Net::from_bytes(b"").hash_code(), 266_189); // (1*3457 + 0) * 77
+        assert_eq!(Net::from_bytes(b"a").hash_code(), 863_267); // (3457 + 7753) * 77 + 97
+        assert_eq!(Net::from_bytes(b"ab").hash_code(), 1_463_256);
     }
 
     // AI generated test
     #[test]
     fn hash_matches_m2_for_several_rows() {
         // M2: hash net "a\nbc"
-        assert_eq!(Net::from_bytes(b"a\nbc").hash(), 112_442_233);
+        assert_eq!(Net::from_bytes(b"a\nbc").hash_code(), 112_442_233);
     }
 
     // AI generated test
     #[test]
     fn hash_matches_m2_for_raised_and_lowered_nets() {
         // M2: hash (net "a")^2 and hash (net "a")^-3
-        assert_eq!(Net::from_bytes(b"a").raise(2).hash(), 1_395_645);
-        assert_eq!(Net::from_bytes(b"a").lower(3).hash(), 64_700); // 839 * 77 + 97
+        assert_eq!(Net::from_bytes(b"a").raise(2).hash_code(), 1_395_645);
+        assert_eq!(Net::from_bytes(b"a").lower(3).hash_code(), 64_700); // 839 * 77 + 97
     }
 
     // AI generated test
@@ -879,7 +880,7 @@ mod tests {
         // M2: hash (net "a")^-5 is 2^64 - 467678. The starting value
         // -4*3457 + 7753 = -6075 is negative and wraps around mod 2^64.
         assert_eq!(
-            Net::from_bytes(b"a").lower(5).hash(),
+            Net::from_bytes(b"a").lower(5).hash_code(),
             18_446_744_073_709_083_938
         );
     }
@@ -888,13 +889,13 @@ mod tests {
     #[test]
     fn hash_depends_on_height_width_and_rows() {
         let n = Net::from_bytes(b"M\n2");
-        assert_ne!(n.hash(), n.clone().raise(1).hash(), "height");
+        assert_ne!(n.hash_code(), n.clone().raise(1).hash_code(), "height");
         let wide = Net {
             width: 5,
             ..n.clone()
         };
-        assert_ne!(n.hash(), wide.hash(), "width");
-        assert_ne!(n.hash(), Net::from_bytes(b"M\n3").hash(), "rows");
+        assert_ne!(n.hash_code(), wide.hash_code(), "width");
+        assert_ne!(n.hash_code(), Net::from_bytes(b"M\n3").hash_code(), "rows");
     }
 
     // AI generated test
@@ -902,7 +903,10 @@ mod tests {
     fn hash_inherits_string_collisions() {
         // documents a known weakness (see the comment in strings::hash):
         // "Aa" and "BB" collide as strings, so nets of them collide too
-        assert_eq!(Net::from_bytes(b"Aa").hash(), Net::from_bytes(b"BB").hash());
+        assert_eq!(
+            Net::from_bytes(b"Aa").hash_code(),
+            Net::from_bytes(b"BB").hash_code()
+        );
     }
 
     // AI generated test helper
@@ -965,7 +969,7 @@ mod tests {
     // AI generated test
     #[test]
     fn split_uses_m2_identifier_characters() {
-        // ' and bytes >= 128 are part of identifiers (ctype::is_alnum)
+        // ' and bytes >= 128 are part of identifiers (char_class::is_identifier_continue)
         assert!(!can_split_at(&chars(&["x'"]), 1));
         assert!(!can_split_at(&chars(&["αβ"]), 1));
     }
@@ -973,7 +977,7 @@ mod tests {
     // AI generated test
     #[test]
     fn split_treats_math_operators_as_word_characters() {
-        // × starts with a byte >= 128, which is_alnum counts as a letter, so
+        // × starts with a byte >= 128, which is_identifier_continue counts as a letter, so
         // "a×b" behaves like one identifier and is never split (as in M2)
         let rows = chars(&["a×b"]);
         assert!(!can_split_at(&rows, 1));
