@@ -7,5 +7,6 @@
 
 pub mod arithmetic;
 pub mod char_class;
+pub mod lex;
 pub mod nets;
 pub mod strings;
