@@ -27,8 +27,10 @@ pub struct Net {
 /// Where `wrap` ends one strip and starts the next.
 #[derive(Debug, PartialEq, Eq)]
 struct Cut {
-    strip_end: usize,  // the current strip ends before this column
-    next_start: usize, // the next strip starts at this column
+    /// the current strip ends before this column
+    strip_end: usize,
+    /// the next strip starts at this column
+    next_start: usize,
 }
 
 /// Finds the blank column closest to `max_end`, searching back no further
@@ -69,13 +71,48 @@ fn cut_between_words(
         })
 }
 
+/// Whether column `i` is blank in every row: each row either has a space there
+/// or is too short to reach it. `rows` holds each row split into characters.
+fn is_blank_column(rows: &[Vec<&[u8]>], i: usize) -> bool {
+    rows.iter().all(|row| row.get(i).is_none_or(|&c| c == b" "))
+}
+
+/// Whether cutting between two characters, given by their first bytes `c1`
+/// and `c2`, would split an identifier, a number, an operator, or a decimal.
+fn splits_something(c1: u8, c2: u8) -> bool {
+    let is_symbol = |c: u8| !is_alnum(c) && c != b' ';
+
+    (is_alnum(c1) && is_alnum(c2)) || // word | word
+    (is_symbol(c1) && is_symbol(c2)) || // symbol | symbol
+    (c1.is_ascii_digit() && c2 == b'.') || // digit next to .
+    (c2.is_ascii_digit() && c1 == b'.') // . next to digit
+}
+
+/// Whether a net may be cut between columns `i - 1` and `i` without splitting
+/// an identifier, a number, an operator, or a decimal like `3.14`.
+/// `rows` holds each row split into characters.
+fn can_split_at(rows: &[Vec<&[u8]>], i: usize) -> bool {
+    // Characters are classified by their first byte, so multi-byte math operators
+    // like × count as word characters here (bytes >= 128 are letters for is_alnum),
+    // as in M2: "a×b" is never split. Treating them as symbols, with
+    // ctype::is_math_operator, would be a deliberate change from M2's output.
+    if i == 0 {
+        return false;
+    }
+
+    rows.iter().all(|row| match row.get(i - 1..=i) {
+        Some(&[[c1, ..], [c2, ..]]) => !splits_something(*c1, *c2),
+        _ => true,
+    })
+}
+
 impl Net {
     /// Turns a byte string into a net, one row per line, with the baseline on
     /// the first row. Tabs are expanded to the next multiple of 8 columns.
     ///
     /// Lines end at `\n` or `\r\n`. A `\r` that is not followed by `\n` is kept.
     #[must_use]
-    pub fn from_bytes(s: &[u8]) -> Net {
+    pub fn from_bytes(s: &[u8]) -> Self {
         let mut lines: Vec<&[u8]> = s.split(|&b| b == b'\n').collect();
 
         // Only rows followed by \n can end in \r\n, so strip \r from every row
@@ -90,7 +127,7 @@ impl Net {
 
         let width = body.iter().map(|row| utf8_width(row)).max().unwrap_or(0);
 
-        Net {
+        Self {
             height: 1,
             width,
             body,
@@ -135,10 +172,12 @@ impl Net {
         // Built on strings::hash; see the comment there for its known
         // weaknesses. The values must match M2's (they are user-visible), so
         // the formula follows hash(n:Net) in d/nets.d exactly.
-        let mut h = i64::from(self.height).cast_unsigned();
-        let w = self.width as HashCode;
+        let height = i64::from(self.height).cast_unsigned();
+        let width = self.width as HashCode;
 
-        h = h.wrapping_mul(3457).wrapping_add(w.wrapping_mul(7753));
+        let mut h = height
+            .wrapping_mul(3457)
+            .wrapping_add(width.wrapping_mul(7753));
 
         for s in &self.body {
             h = h.wrapping_mul(77).wrapping_add(string_hash(s));
@@ -149,8 +188,8 @@ impl Net {
     /// Shifts the net up by `i` rows relative to the baseline.
     /// Negative values of `i` shift it down.
     #[must_use]
-    pub fn raise(self, i: i32) -> Net {
-        Net {
+    pub fn raise(self, i: i32) -> Self {
+        Self {
             height: self.height + i,
             ..self
         }
@@ -159,7 +198,7 @@ impl Net {
     /// Shifts the net down by `i` rows relative to the baseline.
     /// Negative values of `i` shift it up.
     #[must_use]
-    pub fn lower(self, i: i32) -> Net {
+    pub fn lower(self, i: i32) -> Self {
         self.raise(-i)
     }
 
@@ -173,11 +212,11 @@ impl Net {
     /// (the other nets' heights are ignored) and is as wide as the widest net.
     /// An empty list gives an empty net.
     #[must_use]
-    pub fn vertical_join(nets: &[Net]) -> Net {
+    pub fn vertical_join(nets: &[Self]) -> Self {
         let Some(first) = nets.first() else {
-            return Net::default();
+            return Self::default();
         };
-        Net {
+        Self {
             height: first.height,
             width: nets.iter().map(|n| n.width).max().unwrap_or(0),
             body: nets.iter().flat_map(|n| n.body.iter().cloned()).collect(),
@@ -188,15 +227,15 @@ impl Net {
     /// up. The result is as wide as the sum of the widths, and reaches as high
     /// and as low as the tallest and deepest net. An empty list gives an empty net.
     #[must_use]
-    pub fn horizontal_join(nets: &[Net]) -> Net {
+    pub fn horizontal_join(nets: &[Self]) -> Self {
         if nets.is_empty() {
-            return Net::default();
+            return Self::default();
         }
 
         let mut body = Vec::new();
 
         let height = nets.iter().map(|n| n.height).max().unwrap_or(0);
-        let depth = nets.iter().map(Net::depth).max().unwrap_or(0);
+        let depth = nets.iter().map(Self::depth).max().unwrap_or(0);
         let rows = height + depth;
 
         for r in 0..rows {
@@ -222,7 +261,7 @@ impl Net {
             body.push(row);
         }
 
-        Net {
+        Self {
             height,
             width: nets.iter().map(|n| n.width).sum(),
             body,
@@ -234,12 +273,10 @@ impl Net {
     /// columns are left after `start`, the result stops at the right edge; rows
     /// that do not reach `start` become empty rows.
     ///
-    /// `start` must be at most the net's width.
-    ///
     /// # Panics
     ///
     /// Panics if `start` is past the net's width.
-    fn columns(&self, start: usize, len: usize) -> Net {
+    fn columns(&self, start: usize, len: usize) -> Self {
         assert!(
             start <= self.width,
             "columns: start {start} is past the net's width {}",
@@ -248,7 +285,7 @@ impl Net {
 
         let width = len.min(self.width - start);
 
-        Net {
+        Self {
             height: self.height,
             width,
             body: self
@@ -263,9 +300,9 @@ impl Net {
     /// between are kept. The width is unchanged, and the height goes down by the
     /// number of rows removed from the top, but never below 1. If every row is
     /// empty, one empty row is kept and the height is unchanged.
-    fn trim_vertical(mut self) -> Net {
+    fn trim_vertical(mut self) -> Self {
         let Some(first_nonempty) = self.body.iter().position(|row| !row.is_empty()) else {
-            return Net {
+            return Self {
                 body: vec![Vec::new()],
                 ..self
             };
@@ -285,12 +322,12 @@ impl Net {
         self
     }
 
-    /// Splits the net into strips at most `width` columns wide and stacks them,
+    /// Splits the net into strips at most `max_width` columns wide and stacks them,
     /// preferring to cut at blank columns, then between words. If `sep` is given,
     /// a line of that byte separates the strips. A net that already fits, or a
-    /// `width` of 0, is returned unchanged.
+    /// `max_width` of 0, is returned unchanged.
     #[must_use]
-    pub fn wrap(self, max_width: usize, sep: Option<u8>) -> Net {
+    pub fn wrap(self, max_width: usize, sep: Option<u8>) -> Self {
         // TODO: M2 limits the separator to one byte; a one-character (multi-byte)
         // separator would need display widths, see utf8_width.
         if max_width == 0 || self.width <= max_width {
@@ -309,12 +346,9 @@ impl Net {
 
         let mut strip_start = 0;
 
-        // this loop will split the net into `strips` which are the
-        // rows of the new body
         loop {
             let max_end = strip_start + max_width;
 
-            // a `Cut` indexes the portion of a body line to cut into a strip
             let cut = if max_end >= self.width {
                 Cut {
                     strip_end: self.width,
@@ -348,28 +382,29 @@ impl Net {
         }
 
         // Now these are the actual strips
-        let strips: Vec<Net> = strip_ranges
+        let strips: Vec<Self> = strip_ranges
             .into_iter()
             .map(|range| self.columns(range.start, range.len()).trim_vertical())
             .collect();
 
         // We vertically join them depending on whether or not we have a separator
         match sep {
-            None => Net::vertical_join(&strips),
+            None => Self::vertical_join(&strips),
             Some(c) => {
-                let separator = Net::from_bytes(&vec![c; max_width]);
+                let separator = Self::from_bytes(&vec![c; max_width]);
                 let mut separated_strips = vec![];
 
                 // TODO: When Iterator::intersperse_with is stable (rust-lang/rust#79524),
                 // this loop can use it.
-                for strip in strips.into_iter() {
+                for strip in strips {
                     separated_strips.push(strip);
                     separated_strips.push(separator.clone());
                 }
 
-                separated_strips = separated_strips[..(separated_strips.len() - 1)].to_vec();
+                // drop the trailing separator
+                separated_strips.pop();
 
-                Net::vertical_join(&separated_strips)
+                Self::vertical_join(&separated_strips)
             }
         }
     }
@@ -397,38 +432,6 @@ pub fn net_cmp(a: &Net, b: &Net) -> Ordering {
         .cmp(&b.height)
         .then_with(|| rows_cmp(a, b))
         .then_with(|| a.body.len().cmp(&b.body.len()))
-}
-
-/// Whether column `i` is blank in every row: each row either has a space there
-/// or is too short to reach it. `rows` holds each row split into characters.
-fn is_blank_column(rows: &[Vec<&[u8]>], i: usize) -> bool {
-    rows.iter().all(|row| row.get(i).is_none_or(|&c| c == b" "))
-}
-
-fn splits_something(c1: u8, c2: u8) -> bool {
-    let is_symbol = |c: u8| !is_alnum(c) && c != b' ';
-
-    (is_alnum(c1) && is_alnum(c2)) || // rule 1: word | word
-    (is_symbol(c1) && is_symbol(c2)) ||
-    (c1.is_ascii_digit() && c2 == b'.') ||
-    (c2.is_ascii_digit() && c1 == b'.')
-}
-/// Whether a net may be cut between columns `i - 1` and `i` without splitting
-/// an identifier, a number, an operator, or a decimal like `3.14`.
-/// `rows` holds each row split into characters.
-fn can_split_at(rows: &[Vec<&[u8]>], i: usize) -> bool {
-    // Characters are classified by their first byte, so multi-byte math operators
-    // like × count as word characters here (bytes >= 128 are letters for is_alnum),
-    // as in M2: "a×b" is never split. Treating them as symbols, with
-    // ctype::is_math_operator, would be a deliberate change from M2's output.
-    if i == 0 {
-        return false;
-    }
-
-    rows.iter().all(|row| match row.get(i - 1..=i) {
-        Some(&[x, y]) => !splits_something(x[0], y[0]),
-        _ => true,
-    })
 }
 
 fn untabify(s: &[u8]) -> Vec<u8> {
