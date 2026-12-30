@@ -289,32 +289,30 @@ impl Net {
     /// preferring to cut at blank columns, then between words. If `sep` is given,
     /// a line of that byte separates the strips. A net that already fits, or a
     /// `width` of 0, is returned unchanged.
-    pub fn wrap(self, width: usize, sep: Option<u8>) -> Net {
+    #[must_use]
+    pub fn wrap(self, max_width: usize, sep: Option<u8>) -> Net {
         // TODO: M2 limits the separator to one byte; a one-character (multi-byte)
         // separator would need display widths, see utf8_width.
-        if width == 0 || self.width <= width {
+        if max_width == 0 || self.width <= max_width {
             return self;
         }
 
-        // PSEUDOCODE (temporary; delete as it gets implemented)
-        //
-        // row_chars     = each row of self.body split into characters (utf8_characters)
         let row_chars: Vec<Vec<&[u8]>> = self
             .body
             .iter()
             .map(|row| utf8_characters(row).collect())
             .collect();
 
-        let min_strip_len = (self.width / WRAP_MIN_FRACTION).max(1);
+        let min_strip_len = (max_width / WRAP_MIN_FRACTION).max(1);
 
-        // let mut strip_ranges = vec![];
+        let mut strip_ranges = vec![];
 
-        let strip_start = 0;
+        let mut strip_start = 0;
 
         // this loop will split the net into `strips` which are the
         // rows of the new body
         loop {
-            let max_end = strip_start + width;
+            let max_end = strip_start + max_width;
 
             // a `Cut` indexes the portion of a body line to cut into a strip
             let cut = if max_end >= self.width {
@@ -330,75 +328,50 @@ impl Net {
                         next_start: max_end,
                     })
             };
+
+            // Drop blank columns at the end of each strip
+            let mut strip_end = cut.strip_end;
+            while strip_end > strip_start && is_blank_column(&row_chars, strip_end - 1) {
+                strip_end -= 1;
+            }
+            strip_ranges.push(strip_start..strip_end);
+
+            // Drop blank columns at the beginning of the next strip
+            strip_start = cut.next_start;
+
+            while strip_start < self.width && is_blank_column(&row_chars, strip_start) {
+                strip_start += 1;
+            }
+            if strip_start >= self.width {
+                break;
+            }
         }
 
-        // loop:
-        //     max_end = strip_start + width        // the furthest this strip may reach
-        //
-        //     cut =
-        //         if max_end >= self.width:
-        //             Cut { strip_end: self.width, next_start: self.width }    // the rest fits
-        //         else:
-        //             cut_at_blank_column(row_chars, strip_start, max_end, min_strip_len)
-        //                 .or_else(|| cut_between_words(row_chars, strip_start, max_end, min_strip_len))
-        //                 .unwrap_or(Cut { strip_end: max_end, next_start: max_end })   // hard cut
-        //
-        //     // 1. finish this strip: drop blank columns at its end, then record it
-        //     strip_end = cut.strip_end
-        //     while strip_end > strip_start and is_blank_column(row_chars, strip_end - 1):
-        //         strip_end -= 1
-        //     strip_ranges.push(strip_start..strip_end)
-        //
-        //     // 2. only then move on: drop blank columns at the start of the next strip
-        //     strip_start = cut.next_start        // assign, no `let` (no shadowing!)
-        //     while strip_start < self.width and is_blank_column(row_chars, strip_start):
-        //         strip_start += 1
-        //     if strip_start >= self.width:
-        //         break
-        //
-        // strips = for each range in strip_ranges:
-        //              self.columns(range.start, range.len()).trim_vertical()
-        //
-        // match sep:
-        //     None    => Net::vertical_join(strips)
-        //     Some(c) => separator = Net::from_bytes(c repeated width times)
-        //                Net::vertical_join(strips with `separator` inserted between each pair)
-        //
-        //     (Write the insertion as an explicit loop: push the separator before
-        //     every strip except the first. Keep the TODO below next to that loop.)
-        //     TODO: When Iterator::intersperse_with is stable (rust-lang/rust#79524),
-        //     this loop can use it.
-        //
-        // Helpers (free functions, next to is_blank_column):
-        //
-        // cut_at_blank_column(row_chars, strip_start, max_end, min_strip_len) -> Option<Cut>:
-        //     if is_blank_column(row_chars, max_end):
-        //         return Some(Cut { strip_end: max_end, next_start: max_end + 1 })
-        //     search col from max_end down to strip_start + min_strip_len:
-        //         if is_blank_column(row_chars, col - 1):
-        //             return Some(Cut { strip_end: col - 1, next_start: col })
-        //     None
-        //
-        // cut_between_words(row_chars, strip_start, max_end, min_strip_len) -> Option<Cut>:
-        //     search col from max_end down to strip_start + min_strip_len:
-        //         if can_split_at(row_chars, col):
-        //             return Some(Cut { strip_end: col, next_start: col })
-        //     None
-        //
-        // ("search col from a down to b" is (b..=a).rev().find_map(...))
-        //
-        // Helpers (methods on Net):
-        //
-        // columns(&self, start, len) -> Net:            // the columns start..start+len
-        //     len = min(len, self.width - start)
-        //     Net { height: self.height, width: len,
-        //           body: each row -> utf8_substr(row, start, len) }
-        //
-        // trim_vertical(self) -> Net:                   // drop empty rows at the top and bottom
-        //     first = first non-empty row,  last = last non-empty row
-        //         (keep at least one row, even if all are empty)
-        //     Net { height: max(self.height - first, 1), width: self.width,
-        //           body: rows first..=last }
+        // Now these are the actual strips
+        let strips: Vec<Net> = strip_ranges
+            .into_iter()
+            .map(|range| self.columns(range.start, range.len()).trim_vertical())
+            .collect();
+
+        // We vertically join them depending on whether or not we have a separator
+        match sep {
+            None => Net::vertical_join(&strips),
+            Some(c) => {
+                let separator = Net::from_bytes(&vec![c; max_width]);
+                let mut separated_strips = vec![];
+
+                // TODO: When Iterator::intersperse_with is stable (rust-lang/rust#79524),
+                // this loop can use it.
+                for strip in strips.into_iter() {
+                    separated_strips.push(strip);
+                    separated_strips.push(separator.clone());
+                }
+
+                separated_strips = separated_strips[..(separated_strips.len() - 1)].to_vec();
+
+                Net::vertical_join(&separated_strips)
+            }
+        }
     }
 }
 
@@ -1056,6 +1029,8 @@ mod tests {
     }
 
     // AI generated test helper
+    // builds the expected result of the cut functions, so it returns an Option
+    #[allow(clippy::unnecessary_wraps)]
     fn cut(strip_end: usize, next_start: usize) -> Option<Cut> {
         Some(Cut {
             strip_end,
@@ -1328,5 +1303,132 @@ mod tests {
         let t = n.trim_vertical();
         assert_eq!(t.width(), 3);
         assert_eq!(t.body(), rows(&[b""]));
+    }
+
+    // AI generated test
+    #[test]
+    fn wrap_finishes_and_matches_m2() {
+        // Guards against an infinite loop in wrap (e.g. `let strip_start = ...`
+        // inside the loop shadowing the outer variable, so it never advances).
+        // The test harness has no timeouts, so wrap runs on its own thread and
+        // the test fails if no result arrives within 2 seconds.
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Net::from_bytes(b"alpha beta gamma delta").wrap(10, None));
+        });
+        let n = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("wrap did not finish within 2 seconds (infinite loop?)");
+
+        // M2: wrap(10, net "alpha beta gamma delta")
+        assert_eq!(n.body(), rows(&[b"alpha beta", b"gamma", b"delta"]));
+    }
+
+    // In the wrap tests below, the expected values come from M2 1.26.05;
+    // shape() gives (height, depth, width, number of rows).
+
+    // AI generated test
+    #[test]
+    fn wrap_with_separator() {
+        // M2: wrap(10, "-", net "alpha beta gamma delta")
+        let n = Net::from_bytes(b"alpha beta gamma delta").wrap(10, Some(b'-'));
+        assert_eq!(
+            n.body(),
+            rows(&[
+                b"alpha beta",
+                b"----------",
+                b"gamma",
+                b"----------",
+                b"delta"
+            ])
+        );
+        // the separator is as wide as the wrap width, not the original net
+        assert_eq!(shape(&n), (1, 4, 10, 5));
+    }
+
+    // AI generated test
+    #[test]
+    fn wrap_at_blank_columns() {
+        // M2: wrap(10, net "alpha beta gamma delta")
+        let n = Net::from_bytes(b"alpha beta gamma delta").wrap(10, None);
+        assert_eq!(n.body(), rows(&[b"alpha beta", b"gamma", b"delta"]));
+        assert_eq!(shape(&n), (1, 2, 10, 3));
+    }
+
+    // AI generated test
+    #[test]
+    fn wrap_between_words_when_there_are_no_blanks() {
+        // M2: wrap(10, net "x+y+z+w+x+y+z+w+x")
+        let n = Net::from_bytes(b"x+y+z+w+x+y+z+w+x").wrap(10, None);
+        assert_eq!(n.body(), rows(&[b"x+y+z+w+x+", b"y+z+w+x"]));
+        assert_eq!(shape(&n), (1, 1, 10, 2));
+    }
+
+    // AI generated test
+    #[test]
+    fn wrap_hard_cut_when_nothing_else_works() {
+        // M2: wrap(8, net "abcdefghijklmnopqrstuv")
+        let n = Net::from_bytes(b"abcdefghijklmnopqrstuv").wrap(8, None);
+        assert_eq!(n.body(), rows(&[b"abcdefgh", b"ijklmnop", b"qrstuv"]));
+        assert_eq!(shape(&n), (1, 2, 8, 3));
+    }
+
+    // AI generated test
+    #[test]
+    fn wrap_ignores_a_blank_too_far_back() {
+        // M2: wrap(10, net "a bcdefghijklmnopq"); the blank at column 1 would
+        // make the first strip too short, so wrap cuts hard at column 10
+        let n = Net::from_bytes(b"a bcdefghijklmnopq").wrap(10, None);
+        assert_eq!(n.body(), rows(&[b"a bcdefghi", b"jklmnopq"]));
+    }
+
+    // AI generated test
+    #[test]
+    fn wrap_uses_a_blank_just_within_reach() {
+        // M2: wrap(10, net "ab cdefghijklmnopq"); the blank at column 2 is the
+        // lowest one the search accepts
+        let n = Net::from_bytes(b"ab cdefghijklmnopq").wrap(10, None);
+        assert_eq!(n.body(), rows(&[b"ab", b"cdefghijkl", b"mnopq"]));
+    }
+
+    // AI generated test
+    #[test]
+    fn wrap_does_not_split_decimals() {
+        // M2: wrap(6, net "x=3.14159+y"); there is no safe cut inside the
+        // number, so the second strip is a hard cut
+        let n = Net::from_bytes(b"x=3.14159+y").wrap(6, None);
+        assert_eq!(n.body(), rows(&[b"x=", b"3.1415", b"9+y"]));
+    }
+
+    // AI generated test
+    #[test]
+    fn wrap_multi_row_net_trims_each_strip() {
+        // M2: wrap(5, net "aaaa bbbb\ncc"); the second strip's bottom row is
+        // empty, so trim_vertical removes it
+        let n = Net::from_bytes(b"aaaa bbbb\ncc").wrap(5, None);
+        assert_eq!(n.body(), rows(&[b"aaaa", b"cc", b"bbbb"]));
+        assert_eq!(shape(&n), (1, 2, 4, 3));
+    }
+
+    // AI generated test
+    #[test]
+    fn wrap_keeps_the_first_strips_height() {
+        // M2: wrap(5, (net "aaaa bbbb")^2)
+        let n = Net::from_bytes(b"aaaa bbbb").raise(2).wrap(5, None);
+        assert_eq!(n.body(), rows(&[b"aaaa", b"bbbb"]));
+        assert_eq!(shape(&n), (3, -1, 4, 2));
+    }
+
+    // AI generated test
+    #[test]
+    fn wrap_leaves_a_net_that_fits_unchanged() {
+        // M2: wrap(30, net "alpha beta")
+        let n = Net::from_bytes(b"alpha beta");
+        assert_eq!(n.clone().wrap(30, Some(b'-')), n);
+        // a width of 0 means "do not wrap"
+        assert_eq!(n.clone().wrap(0, None), n);
     }
 }
