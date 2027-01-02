@@ -25,6 +25,13 @@ pub fn utf8_char_len(c: u8) -> usize {
     }
 }
 
+/// Whether `b` is a UTF-8 continuation byte (`10xxxxxx`), i.e. any byte of a
+/// multi-byte character other than its first.
+#[must_use]
+pub fn is_continuation_byte(b: u8) -> bool {
+    b & 0xC0 == 0x80
+}
+
 /// Splits `s` into UTF-8 characters, as slices borrowed from `s`.
 ///
 /// Every byte that is not a continuation byte (`10xxxxxx`) starts a new
@@ -35,7 +42,7 @@ pub fn utf8_characters(s: &[u8]) -> impl Iterator<Item = &[u8]> {
     // This differs from utf8characters in d/strings.d, which trusted each start
     // byte's announced length and could swallow the valid characters after an
     // invalid byte.
-    s.chunk_by(|_, &next| next & 0xC0 == 0x80)
+    s.chunk_by(|_, &next| is_continuation_byte(next))
 }
 
 /// Number of characters in `s`, as split by [`utf8_characters`].
